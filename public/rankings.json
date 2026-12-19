@@ -1,0 +1,17 @@
+{
+  "ranking": [],
+  "meta": {
+    "supervisor_status": "UNKNOWN",
+    "market_status": "UNKNOWN",
+    "data_status": "UNAVAILABLE",
+    "ranking_updated_at": null,
+    "source_timestamp": null,
+    "active_candidates": 0
+  },
+  "export": {
+    "mode": "STATIC_EXPORT",
+    "status": "EMPTY",
+    "exported_at": null,
+    "note": "Belum ada snapshot aktual dari backend SAHAM-Intelligence."
+  }
+}

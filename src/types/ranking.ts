@@ -26,6 +26,8 @@ export type CanonicalDataStatus =
   | 'UNAVAILABLE'
   | 'UNKNOWN';
 
+export type DataSourceMode = 'LIVE_API' | 'STATIC_EXPORT' | 'UNAVAILABLE' | 'STALE';
+
 export type EndpointHealth = 'OK' | 'ERROR' | 'UNREACHABLE' | 'IDLE';
 
 export interface EndpointStatusMap {
@@ -137,9 +139,24 @@ export interface RawStatusMeta {
   ranking_revision?: number | string | null;
 }
 
+export interface RawExportMeta {
+  mode?: string | null;
+  status?: string | null;
+  exported_at?: string | null;
+  note?: string | null;
+}
+
+export interface ExportMeta {
+  mode: string | null;
+  status: string | null;
+  exportedAt: string | null;
+  note: string | null;
+}
+
 export interface CanonicalRankingResponse {
   ranking: RawCandidateInput[];
   meta?: RawStatusMeta;
+  export?: RawExportMeta | null;
   revision?: number | string | null;
 }
 
@@ -151,6 +168,7 @@ export interface SnapshotPayload {
   items?: RawCandidateInput[];
   data?: RawCandidateInput[];
   meta?: RawStatusMeta;
+  export?: RawExportMeta | null;
   revision?: number | string | null;
 }
 
@@ -190,10 +208,12 @@ export interface StatusMeta {
   streamConnectionStatus: StreamConnectionStatus;
   marketStatus: MarketStatus;
   dataStatus: CanonicalDataStatus;
+  dataSourceMode: DataSourceMode;
   rankingUpdatedAt: string;
   sourceTimestamp: string;
   backendActiveCandidates: number | null;
   dataSourceStatus: string | null;
+  exportMeta: ExportMeta | null;
   lastError: string | null;
   endpointStatus: EndpointStatusMap;
   revision: number | null;

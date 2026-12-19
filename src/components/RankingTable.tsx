@@ -115,13 +115,19 @@ function renderPriceLotPair(
 
 function getEmptyStateMessage(meta: StatusMeta, stats: SnapshotStats): string {
   if (meta.streamConnectionStatus === 'CONNECTING') {
-    return 'MENGHUBUNGKAN KE BACKEND SAHAM-INTELLIGENCE...';
-  }
-  if (meta.streamConnectionStatus === 'OFFLINE') {
-    return 'BELUM ADA KANDIDAT TERHUBUNG';
+    return 'MEMUAT DATA SAHAM-INTELLIGENCE...';
   }
   if (stats.totalReceived > 0 && stats.verifiedCount === 0) {
     return 'TIDAK ADA KANDIDAT LOLOS VERIFIKASI';
+  }
+  if (meta.exportMeta?.note && meta.exportMeta.status === 'EMPTY') {
+    return meta.exportMeta.note.toUpperCase();
+  }
+  if (meta.lastError) {
+    return meta.lastError.toUpperCase();
+  }
+  if (meta.streamConnectionStatus === 'OFFLINE') {
+    return 'DATA BELUM TERSEDIA';
   }
   return 'BELUM ADA KANDIDAT TERVERIFIKASI';
 }
@@ -147,7 +153,7 @@ export function RankingTable({
   };
 
   return (
-    <main className="flex-1 w-full bg-surface">
+    <main className="flex-1 w-full min-w-0 bg-surface">
       <div className="w-full table-scroll">
         <table className="w-full border-collapse text-left">
           <thead className="sticky top-0 z-10 bg-surface-container-low border-b border-outline">

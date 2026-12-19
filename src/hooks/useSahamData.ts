@@ -4,14 +4,20 @@ import {
   areMetaEqual,
   computeDirectionalChanges,
   EMPTY_META,
+  isIncomingSnapshotStale,
   normalizeCandidate,
+  normalizeExportMeta,
   normalizeMeta,
   normalizeSnapshotRows,
+  sanitizeStaticDataStatus,
+  sanitizeStaticRows,
 } from '../data/normalizers';
 import type {
   CandidateRow,
   CellChangeMap,
+  DataSourceMode,
   EndpointHealth,
+  EndpointStatusMap,
   RawCandidateInput,
   RawStatusMeta,
   RowChangeMap,
@@ -22,13 +28,17 @@ import type {
 const ANIMATION_CLEAR_MS = 720;
 const INITIAL_RETRY_MS = 2000;
 const MAX_RETRY_MS = 30000;
+export const STATIC_EXPORT_PATH = '/rankings.json';
 
 interface FetchResult {
   ok: boolean;
+  status: number | null;
   health: EndpointHealth;
   data: unknown;
   error: string | null;
 }
+
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 export function extractCanonicalCandidates(payload: unknown): RawCandidateInput[] | null {
   if (Array.isArray(payload)) {
@@ -98,9 +108,13 @@ function parseRevision(value: unknown): number | null {
   return null;
 }
 
-async function fetchJsonEndpoint(url: string, signal: AbortSignal): Promise<FetchResult> {
+async function fetchJsonEndpoint(
+  url: string,
+  signal?: AbortSignal,
+  fetchFn: FetchLike = fetch
+): Promise<FetchResult> {
   try {
-    const response = await fetch(url, {
+    const response = await fetchFn(url, {
       headers: { Accept: 'application/json' },
       cache: 'no-store',
       signal,
@@ -108,28 +122,42 @@ async function fetchJsonEndpoint(url: string, signal: AbortSignal): Promise<Fetc
     if (!response.ok) {
       return {
         ok: false,
+        status: response.status,
         health: 'ERROR',
         data: null,
         error: `HTTP ${response.status} pada ${url}`,
       };
     }
-    const contentType = response.headers.get('content-type') || '';
-    if (!contentType.toLowerCase().includes('application/json')) {
+    const contentType = response.headers?.get?.('content-type') || '';
+    if (contentType && !contentType.toLowerCase().includes('json')) {
       return {
         ok: false,
+        status: response.status,
         health: 'ERROR',
         data: null,
         error: `Respons bukan JSON pada ${url}`,
       };
     }
-    const data = (await response.json()) as unknown;
-    return { ok: true, health: 'OK', data, error: null };
+    let data: unknown;
+    try {
+      data = (await response.json()) as unknown;
+    } catch {
+      return {
+        ok: false,
+        status: response.status,
+        health: 'ERROR',
+        data: null,
+        error: `JSON tidak valid pada ${url}`,
+      };
+    }
+    return { ok: true, status: response.status, health: 'OK', data, error: null };
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      return { ok: false, health: 'IDLE', data: null, error: null };
+      return { ok: false, status: null, health: 'IDLE', data: null, error: null };
     }
     return {
       ok: false,
+      status: null,
       health: 'UNREACHABLE',
       data: null,
       error: `Tidak dapat menjangkau ${url}`,
@@ -141,6 +169,409 @@ export interface SnapshotStats {
   totalReceived: number;
   verifiedCount: number;
   rejectedCount: number;
+}
+
+export interface InitialSnapshotResolution {
+  sourceMode: DataSourceMode;
+  backendReachable: boolean;
+  shouldOpenStream: boolean;
+  aborted: boolean;
+  skippedStale: boolean;
+  endpointStatus: EndpointStatusMap;
+  rows: CandidateRow[];
+  hasRows: boolean;
+  stats: SnapshotStats;
+  meta: StatusMeta;
+}
+
+function getIncomingTimestampFields(payload: unknown): {
+  rankingUpdatedAt: string | null;
+  sourceTimestamp: string | null;
+  exportedAt: string | null;
+} {
+  const embeddedMeta = extractMeta(payload);
+  const record =
+    payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : null;
+  const exportMeta = normalizeExportMeta(record?.export);
+  return {
+    rankingUpdatedAt:
+      embeddedMeta?.ranking_updated_at ?? embeddedMeta?.last_update ?? embeddedMeta?.timestamp ?? null,
+    sourceTimestamp: embeddedMeta?.source_timestamp ?? null,
+    exportedAt: exportMeta?.exportedAt ?? null,
+  };
+}
+
+/**
+ * Resolves ranking snapshot using strict priority order:
+ * 1. Live API (/api/ranking, /api/system/status, /api/market/status, /health)
+ * 2. Static export file (/rankings.json) — never labeled LIVE, never opens SSE
+ * 3. Honest empty/unavailable state with explicit error message
+ */
+export async function resolveInitialSnapshot(options: {
+  baseUrl?: string;
+  signal?: AbortSignal;
+  fetchFn?: FetchLike;
+  currentMeta?: StatusMeta;
+  currentRowCount?: number;
+}): Promise<InitialSnapshotResolution> {
+  const baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '');
+  const fetchFn = options.fetchFn ?? fetch;
+  const currentMeta = options.currentMeta ?? EMPTY_META;
+  const currentRowCount = options.currentRowCount ?? 0;
+  const emptyStats: SnapshotStats = { totalReceived: 0, verifiedCount: 0, rejectedCount: 0 };
+
+  const [rankingRes, systemRes, marketRes, healthRes] = await Promise.all([
+    fetchJsonEndpoint(`${baseUrl}/api/ranking`, options.signal, fetchFn),
+    fetchJsonEndpoint(`${baseUrl}/api/system/status`, options.signal, fetchFn),
+    fetchJsonEndpoint(`${baseUrl}/api/market/status`, options.signal, fetchFn),
+    fetchJsonEndpoint(`${baseUrl}/health`, options.signal, fetchFn),
+  ]);
+
+  const endpointStatus: EndpointStatusMap = {
+    ranking: rankingRes.health,
+    system: systemRes.health,
+    market: marketRes.health,
+    health: healthRes.health,
+  };
+
+  if (options.signal?.aborted) {
+    return {
+      sourceMode: currentMeta.dataSourceMode,
+      backendReachable: false,
+      shouldOpenStream: false,
+      aborted: true,
+      skippedStale: false,
+      endpointStatus,
+      rows: [],
+      hasRows: false,
+      stats: emptyStats,
+      meta: currentMeta,
+    };
+  }
+
+  const anyApiReachable = rankingRes.ok || systemRes.ok || marketRes.ok || healthRes.ok;
+
+  // Priority 1: Live API responded
+  if (anyApiReachable) {
+    let nextMeta: StatusMeta = {
+      ...currentMeta,
+      endpointStatus,
+      exportMeta: null,
+      lastError:
+        (!rankingRes.ok ? rankingRes.error : null) ||
+        (!systemRes.ok ? systemRes.error : null) ||
+        (!marketRes.ok ? marketRes.error : null) ||
+        (!healthRes.ok ? healthRes.error : null),
+    };
+
+    if (systemRes.ok) {
+      const sysMeta = extractMeta(systemRes.data);
+      if (sysMeta) nextMeta = normalizeMeta(nextMeta, sysMeta);
+    }
+    if (marketRes.ok) {
+      const mktMeta = extractMeta(marketRes.data);
+      if (mktMeta) nextMeta = normalizeMeta(nextMeta, mktMeta);
+    }
+
+    if (rankingRes.ok) {
+      const rowsRaw = extractCanonicalCandidates(rankingRes.data);
+      const embeddedMeta = extractMeta(rankingRes.data);
+      if (rowsRaw === null) {
+        const nextStatus = currentRowCount > 0 ? 'STALE' : 'UNAVAILABLE';
+        nextMeta = {
+          ...nextMeta,
+          dataStatus: nextStatus,
+          dataSourceMode: nextStatus,
+          lastError: 'Respons /api/ranking tidak mengandung array ranking.',
+        };
+        return {
+          sourceMode: nextMeta.dataSourceMode,
+          backendReachable: true,
+          shouldOpenStream: true,
+          aborted: false,
+          skippedStale: false,
+          endpointStatus,
+          rows: [],
+          hasRows: false,
+          stats: emptyStats,
+          meta: nextMeta,
+        };
+      }
+
+      const incomingRev =
+        parseRevision((rankingRes.data as Record<string, unknown> | null)?.revision) ??
+        parseRevision(embeddedMeta?.ranking_revision) ??
+        parseRevision(embeddedMeta?.revision);
+      const incomingTs = getIncomingTimestampFields(rankingRes.data);
+
+      if (
+        isIncomingSnapshotStale(currentMeta, {
+          revision: incomingRev,
+          rankingUpdatedAt: incomingTs.rankingUpdatedAt,
+          sourceTimestamp: incomingTs.sourceTimestamp,
+        })
+      ) {
+        return {
+          sourceMode: currentMeta.dataSourceMode,
+          backendReachable: true,
+          shouldOpenStream: true,
+          aborted: false,
+          skippedStale: true,
+          endpointStatus,
+          rows: [],
+          hasRows: false,
+          stats: emptyStats,
+          meta: { ...currentMeta, endpointStatus },
+        };
+      }
+
+      const normalized = normalizeSnapshotRows(rowsRaw);
+      if (embeddedMeta) {
+        nextMeta = normalizeMeta(nextMeta, {
+          ...embeddedMeta,
+          ...(incomingRev !== null ? { ranking_revision: incomingRev } : {}),
+        });
+      } else if (incomingRev !== null) {
+        nextMeta = { ...nextMeta, revision: incomingRev };
+      }
+
+      const resolvedMode: DataSourceMode = nextMeta.dataStatus === 'STALE' ? 'STALE' : 'LIVE_API';
+      nextMeta = {
+        ...nextMeta,
+        dataSourceMode: resolvedMode,
+      };
+
+      return {
+        sourceMode: resolvedMode,
+        backendReachable: true,
+        shouldOpenStream: true,
+        aborted: false,
+        skippedStale: false,
+        endpointStatus,
+        rows: normalized.rows,
+        hasRows: true,
+        stats: {
+          totalReceived: normalized.totalReceived,
+          verifiedCount: normalized.verifiedCount,
+          rejectedCount: normalized.rejectedCount,
+        },
+        meta: nextMeta,
+      };
+    }
+
+    const partialStatus = currentRowCount > 0 ? 'STALE' : 'UNAVAILABLE';
+    nextMeta = {
+      ...nextMeta,
+      dataStatus: partialStatus,
+      dataSourceMode: partialStatus,
+    };
+
+    return {
+      sourceMode: nextMeta.dataSourceMode,
+      backendReachable: true,
+      shouldOpenStream: true,
+      aborted: false,
+      skippedStale: false,
+      endpointStatus,
+      rows: [],
+      hasRows: false,
+      stats: emptyStats,
+      meta: nextMeta,
+    };
+  }
+
+  // Priority 2: Fallback to static export /rankings.json
+  const staticRes = await fetchJsonEndpoint(STATIC_EXPORT_PATH, options.signal, fetchFn);
+  if (options.signal?.aborted) {
+    return {
+      sourceMode: currentMeta.dataSourceMode,
+      backendReachable: false,
+      shouldOpenStream: false,
+      aborted: true,
+      skippedStale: false,
+      endpointStatus,
+      rows: [],
+      hasRows: false,
+      stats: emptyStats,
+      meta: currentMeta,
+    };
+  }
+
+  if (staticRes.ok) {
+    if (!staticRes.data || typeof staticRes.data !== 'object' || Array.isArray(staticRes.data)) {
+      const nextStatus = currentRowCount > 0 ? 'STALE' : 'UNAVAILABLE';
+      return {
+        sourceMode: nextStatus,
+        backendReachable: false,
+        shouldOpenStream: false,
+        aborted: false,
+        skippedStale: false,
+        endpointStatus,
+        rows: [],
+        hasRows: false,
+        stats: emptyStats,
+        meta: {
+          ...currentMeta,
+          endpointStatus,
+          streamConnectionStatus: 'OFFLINE',
+          dataStatus: nextStatus,
+          dataSourceMode: nextStatus,
+          lastError: 'Format JSON pada /rankings.json tidak valid.',
+        },
+      };
+    }
+
+    const staticPayload = staticRes.data as SnapshotPayload;
+    const rawRows = extractCanonicalCandidates(staticPayload);
+    if (rawRows === null) {
+      const nextStatus = currentRowCount > 0 ? 'STALE' : 'UNAVAILABLE';
+      return {
+        sourceMode: nextStatus,
+        backendReachable: false,
+        shouldOpenStream: false,
+        aborted: false,
+        skippedStale: false,
+        endpointStatus,
+        rows: [],
+        hasRows: false,
+        stats: emptyStats,
+        meta: {
+          ...currentMeta,
+          endpointStatus,
+          streamConnectionStatus: 'OFFLINE',
+          dataStatus: nextStatus,
+          dataSourceMode: nextStatus,
+          lastError: 'File /rankings.json tidak memiliki array ranking.',
+        },
+      };
+    }
+
+    const exportMeta = normalizeExportMeta(staticPayload.export);
+    const incomingRev =
+      parseRevision(staticPayload.revision) ??
+      parseRevision(staticPayload.meta?.ranking_revision) ??
+      parseRevision(staticPayload.meta?.revision);
+    const incomingTs = getIncomingTimestampFields(staticPayload);
+
+    if (
+      isIncomingSnapshotStale(currentMeta, {
+        revision: incomingRev,
+        rankingUpdatedAt: incomingTs.rankingUpdatedAt,
+        sourceTimestamp: incomingTs.sourceTimestamp,
+        exportedAt: exportMeta?.exportedAt ?? null,
+      })
+    ) {
+      return {
+        sourceMode: currentMeta.dataSourceMode,
+        backendReachable: false,
+        shouldOpenStream: false,
+        aborted: false,
+        skippedStale: true,
+        endpointStatus,
+        rows: [],
+        hasRows: false,
+        stats: emptyStats,
+        meta: {
+          ...currentMeta,
+          endpointStatus,
+          streamConnectionStatus: 'DISCONNECTED',
+        },
+      };
+    }
+
+    // Apply exact same strict validation & disallow LIVE_VERIFIED on static files
+    const normalized = normalizeSnapshotRows(rawRows);
+    const sanitizedRows = sanitizeStaticRows(normalized.rows);
+
+    let nextMeta: StatusMeta = {
+      ...EMPTY_META,
+      endpointStatus,
+      streamConnectionStatus: 'DISCONNECTED',
+      exportMeta,
+      lastError: null,
+    };
+
+    if (staticPayload.meta) {
+      nextMeta = normalizeMeta(nextMeta, {
+        ...staticPayload.meta,
+        ...(incomingRev !== null ? { ranking_revision: incomingRev } : {}),
+      });
+    } else if (incomingRev !== null) {
+      nextMeta = { ...nextMeta, revision: incomingRev };
+    }
+
+    // Static snapshots must NEVER report LIVE_VERIFIED
+    const sanitizedDataStatus = sanitizeStaticDataStatus(
+      staticPayload.meta?.data_status !== undefined || staticPayload.meta?.data !== undefined
+        ? nextMeta.dataStatus
+        : rawRows.length > 0
+          ? 'HISTORICAL'
+          : 'UNAVAILABLE'
+    );
+
+    const isEmptyExport =
+      rawRows.length === 0 &&
+      (sanitizedDataStatus === 'UNAVAILABLE' || exportMeta?.status === 'EMPTY');
+
+    const sourceMode: DataSourceMode =
+      sanitizedDataStatus === 'STALE'
+        ? 'STALE'
+        : isEmptyExport
+          ? 'UNAVAILABLE'
+          : 'STATIC_EXPORT';
+
+    nextMeta = {
+      ...nextMeta,
+      dataStatus: sanitizedDataStatus,
+      dataSourceMode: sourceMode,
+    };
+
+    return {
+      sourceMode,
+      backendReachable: false,
+      shouldOpenStream: false,
+      aborted: false,
+      skippedStale: false,
+      endpointStatus,
+      rows: sanitizedRows,
+      hasRows: true,
+      stats: {
+        totalReceived: normalized.totalReceived,
+        verifiedCount: sanitizedRows.length,
+        rejectedCount: normalized.rejectedCount,
+      },
+      meta: nextMeta,
+    };
+  }
+
+  // Priority 3: Neither live API nor static /rankings.json is available
+  const fallbackStatus = currentRowCount > 0 ? 'STALE' : 'UNAVAILABLE';
+  const staticError =
+    staticRes.status === 404
+      ? 'File /rankings.json tidak ditemukan (HTTP 404).'
+      : staticRes.error || 'Data ranking tidak tersedia.';
+
+  return {
+    sourceMode: fallbackStatus,
+    backendReachable: false,
+    shouldOpenStream: false,
+    aborted: false,
+    skippedStale: false,
+    endpointStatus,
+    rows: [],
+    hasRows: false,
+    stats: emptyStats,
+    meta: {
+      ...currentMeta,
+      endpointStatus,
+      streamConnectionStatus: 'OFFLINE',
+      dataStatus: fallbackStatus,
+      dataSourceMode: fallbackStatus,
+      lastError: staticError,
+    },
+  };
 }
 
 export function useSahamData() {
@@ -227,6 +658,7 @@ export function useSahamData() {
       updateMeta((prev) => ({
         ...prev,
         dataStatus: candidatesRef.current.length > 0 ? 'STALE' : 'UNAVAILABLE',
+        dataSourceMode: candidatesRef.current.length > 0 ? 'STALE' : prev.dataSourceMode,
         lastError: reason,
       }));
     },
@@ -283,8 +715,16 @@ export function useSahamData() {
         parseRevision(payload.meta?.ranking_revision) ??
         parseRevision(payload.meta?.revision) ??
         parseRevision(eventId);
+      const incomingTs = getIncomingTimestampFields(payload);
 
-      if (isOlderRevision(incomingRev)) {
+      if (
+        isIncomingSnapshotStale(metaRef.current, {
+          revision: incomingRev,
+          rankingUpdatedAt: incomingTs.rankingUpdatedAt,
+          sourceTimestamp: incomingTs.sourceTimestamp,
+          exportedAt: incomingTs.exportedAt,
+        })
+      ) {
         return;
       }
 
@@ -299,16 +739,30 @@ export function useSahamData() {
         applySnapshot(rows);
       }
 
+      const nextExportMeta =
+        payload.export !== undefined ? normalizeExportMeta(payload.export) : metaRef.current.exportMeta;
+
       if (payload.meta) {
-        setStatus({
-          ...payload.meta,
-          ...(incomingRev !== null ? { ranking_revision: incomingRev } : {}),
+        updateMeta((prev) => {
+          const merged = normalizeMeta(prev, {
+            ...payload.meta,
+            ...(incomingRev !== null ? { ranking_revision: incomingRev } : {}),
+          });
+          return {
+            ...merged,
+            exportMeta: nextExportMeta,
+            dataSourceMode: merged.dataStatus === 'STALE' ? 'STALE' : merged.dataSourceMode,
+          };
         });
-      } else if (incomingRev !== null) {
-        updateMeta((prev) => ({ ...prev, revision: incomingRev }));
+      } else if (incomingRev !== null || payload.export !== undefined) {
+        updateMeta((prev) => ({
+          ...prev,
+          ...(incomingRev !== null ? { revision: incomingRev } : {}),
+          exportMeta: nextExportMeta,
+        }));
       }
     },
-    [applySnapshot, isOlderRevision, markInvalidPayload, setStatus, updateMeta]
+    [applySnapshot, markInvalidPayload, updateMeta]
   );
 
   const loadSymbolDetail = useCallback(async (symbol: string) => {
@@ -400,90 +854,39 @@ export function useSahamData() {
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
-      const [rankingRes, systemRes, marketRes, healthRes] = await Promise.all([
-        fetchJsonEndpoint(`${baseUrl}/api/ranking`, controller.signal),
-        fetchJsonEndpoint(`${baseUrl}/api/system/status`, controller.signal),
-        fetchJsonEndpoint(`${baseUrl}/api/market/status`, controller.signal),
-        fetchJsonEndpoint(`${baseUrl}/health`, controller.signal),
-      ]);
+      const resolution = await resolveInitialSnapshot({
+        baseUrl,
+        signal: controller.signal,
+        currentMeta: metaRef.current,
+        currentRowCount: candidatesRef.current.length,
+      });
 
-      if (controller.signal.aborted || !mountedRef.current) return false;
-
-      const anyReachable = rankingRes.ok || systemRes.ok || marketRes.ok || healthRes.ok;
-      backendReachableRef.current = anyReachable;
-
-      const endpointStatus = {
-        ranking: rankingRes.health,
-        system: systemRes.health,
-        market: marketRes.health,
-        health: healthRes.health,
-      };
-
-      const firstError =
-        (!rankingRes.ok ? rankingRes.error : null) ||
-        (!systemRes.ok ? systemRes.error : null) ||
-        (!marketRes.ok ? marketRes.error : null) ||
-        (!healthRes.ok ? healthRes.error : null);
-
-      updateMeta((prev) => ({
-        ...prev,
-        endpointStatus,
-        lastError: firstError,
-      }));
-
-      if (!anyReachable) {
-        updateMeta((prev) => ({
-          ...prev,
-          streamConnectionStatus: 'OFFLINE',
-          dataStatus: candidatesRef.current.length > 0 ? 'STALE' : 'UNAVAILABLE',
-        }));
+      if (resolution.aborted || controller.signal.aborted || !mountedRef.current) {
         return false;
       }
 
-      if (systemRes.ok) {
-        const sysMeta = extractMeta(systemRes.data);
-        if (sysMeta) setStatus(sysMeta);
-      }
+      backendReachableRef.current = resolution.backendReachable;
+      updateMeta(() => resolution.meta);
 
-      if (marketRes.ok) {
-        const mktMeta = extractMeta(marketRes.data);
-        if (mktMeta) setStatus(mktMeta);
-      }
+      if (!resolution.skippedStale && resolution.hasRows) {
+        statsRef.current = resolution.stats;
+        if (mountedRef.current) setStats(resolution.stats);
 
-      if (rankingRes.ok) {
-        const rows = extractCanonicalCandidates(rankingRes.data);
-        const embeddedMeta = extractMeta(rankingRes.data);
-        if (rows === null) {
-          markInvalidPayload('Respons /api/ranking tidak mengandung array ranking.');
-        } else {
-          const incomingRev =
-            parseRevision((rankingRes.data as Record<string, unknown> | null)?.revision) ??
-            parseRevision(embeddedMeta?.ranking_revision) ??
-            parseRevision(embeddedMeta?.revision);
-
-          if (!isOlderRevision(incomingRev)) {
-            applySnapshot(rows);
-            if (embeddedMeta) {
-              setStatus({
-                ...embeddedMeta,
-                ...(incomingRev !== null ? { ranking_revision: incomingRev } : {}),
-              });
-            } else if (incomingRev !== null) {
-              updateMeta((prev) => ({ ...prev, revision: incomingRev }));
-            }
-          }
+        const changed = !areCandidatesEqual(candidatesRef.current, resolution.rows);
+        if (changed) {
+          const { cellChanges: nextCells, rowChanges: nextRows } = computeDirectionalChanges(
+            candidatesRef.current,
+            resolution.rows
+          );
+          candidatesRef.current = resolution.rows;
+          if (mountedRef.current) setCandidates(resolution.rows);
+          triggerDirectionalAnimation(nextCells, nextRows);
         }
-      } else {
-        // Ranking endpoint specifically failed; keep supervisor/market statuses intact
-        updateMeta((prev) => ({
-          ...prev,
-          dataStatus: candidatesRef.current.length > 0 ? 'STALE' : 'UNAVAILABLE',
-        }));
       }
 
-      return true;
+      return resolution.shouldOpenStream;
     },
-    [applySnapshot, isOlderRevision, markInvalidPayload, setStatus, updateMeta]
+    [triggerDirectionalAnimation, updateMeta]
   );
 
   const scheduleReconnectRef = useRef<(baseUrl: string) => void>(() => {});
@@ -569,6 +972,10 @@ export function useSahamData() {
         updateMeta((prev) => ({
           ...prev,
           dataStatus: prev.dataStatus === 'LIVE_VERIFIED' ? 'STALE' : prev.dataStatus,
+          dataSourceMode:
+            prev.dataStatus === 'LIVE_VERIFIED' || prev.dataSourceMode === 'LIVE_API'
+              ? 'STALE'
+              : prev.dataSourceMode,
           streamConnectionStatus:
             es.readyState === EventSource.CLOSED ? 'DISCONNECTED' : 'RECONNECTING',
         }));
@@ -604,18 +1011,19 @@ export function useSahamData() {
       baseUrlRef.current = normalizedBase;
       manuallyDisconnectedRef.current = false;
 
-      const reachable = await fetchSnapshot(normalizedBase);
+      const shouldOpenStream = await fetchSnapshot(normalizedBase);
       if (manuallyDisconnectedRef.current || !mountedRef.current) return;
 
-      if (!reachable) {
-        scheduleReconnectRef.current(normalizedBase);
+      if (!shouldOpenStream) {
+        // Static export or unavailable mode: never open SSE or spin retry loop
+        closeEventSource();
         return;
       }
 
       retryDelayRef.current = INITIAL_RETRY_MS;
       openStream(normalizedBase);
     },
-    [fetchSnapshot, openStream]
+    [closeEventSource, fetchSnapshot, openStream]
   );
 
   useEffect(() => {

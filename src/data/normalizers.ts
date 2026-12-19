@@ -5,9 +5,11 @@ import type {
   CanonicalDataStatus,
   CellChangeMap,
   ChangeDirection,
+  ExportMeta,
   MarketStatus,
   NormalizationResult,
   RawCandidateInput,
+  RawExportMeta,
   RawStatusMeta,
   RowChangeMap,
   StatusMeta,
@@ -20,10 +22,12 @@ export const EMPTY_META: StatusMeta = {
   streamConnectionStatus: 'DISCONNECTED',
   marketStatus: 'UNKNOWN',
   dataStatus: 'UNAVAILABLE',
+  dataSourceMode: 'UNAVAILABLE',
   rankingUpdatedAt: '—',
   sourceTimestamp: '—',
   backendActiveCandidates: null,
   dataSourceStatus: null,
+  exportMeta: null,
   lastError: null,
   endpointStatus: {
     ranking: 'IDLE',
@@ -148,6 +152,90 @@ export function parseDataStatus(value: unknown): CanonicalDataStatus {
   if (upper === 'INVALID') return 'INVALID';
   if (upper === 'UNAVAILABLE') return 'UNAVAILABLE';
   return 'UNKNOWN';
+}
+
+/**
+ * Static export files must never claim LIVE_VERIFIED status.
+ */
+export function sanitizeStaticDataStatus(status: CanonicalDataStatus): CanonicalDataStatus {
+  if (status === 'LIVE_VERIFIED') return 'HISTORICAL';
+  return status;
+}
+
+export function sanitizeStaticRows(rows: CandidateRow[]): CandidateRow[] {
+  return rows.map((row) =>
+    row.dataStatus === 'LIVE_VERIFIED' ? { ...row, dataStatus: 'HISTORICAL' } : row
+  );
+}
+
+export function normalizeExportMeta(raw: unknown): ExportMeta | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as RawExportMeta;
+  const mode = getNonEmptyString(record.mode)?.toUpperCase() ?? null;
+  const status = getNonEmptyString(record.status)?.toUpperCase() ?? null;
+  const exportedAt = isValidTimestamp(record.exported_at);
+  const note = getNonEmptyString(record.note);
+
+  if (!mode && !status && !exportedAt && !note) return null;
+  return { mode, status, exportedAt, note };
+}
+
+export function getDataSourceLabel(meta: StatusMeta): string {
+  if (meta.dataStatus === 'STALE' || meta.dataSourceMode === 'STALE') {
+    return 'DATA KEDALUWARSA';
+  }
+  if (meta.dataSourceMode === 'LIVE_API') {
+    return 'DATA LIVE API';
+  }
+  if (meta.dataSourceMode === 'STATIC_EXPORT') {
+    return 'DATA EKSPOR STATIS';
+  }
+  return 'DATA BELUM TERSEDIA';
+}
+
+function parseTimestampMs(value: unknown): number | null {
+  const valid = isValidTimestamp(value);
+  if (!valid) return null;
+  const ms = Date.parse(valid);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Prevents older API snapshots from overwriting newer static exports and vice versa.
+ * Uses numeric revision first, then falls back to valid ISO timestamp comparison.
+ */
+export function isIncomingSnapshotStale(
+  current: Pick<StatusMeta, 'revision' | 'rankingUpdatedAt' | 'sourceTimestamp' | 'exportMeta'>,
+  incoming: {
+    revision?: number | null;
+    rankingUpdatedAt?: string | null;
+    sourceTimestamp?: string | null;
+    exportedAt?: string | null;
+  }
+): boolean {
+  if (
+    typeof current.revision === 'number' &&
+    typeof incoming.revision === 'number' &&
+    Number.isFinite(current.revision) &&
+    Number.isFinite(incoming.revision)
+  ) {
+    return incoming.revision < current.revision;
+  }
+
+  const currentTs =
+    parseTimestampMs(current.rankingUpdatedAt) ??
+    parseTimestampMs(current.sourceTimestamp) ??
+    parseTimestampMs(current.exportMeta?.exportedAt);
+  const incomingTs =
+    parseTimestampMs(incoming.rankingUpdatedAt) ??
+    parseTimestampMs(incoming.sourceTimestamp) ??
+    parseTimestampMs(incoming.exportedAt);
+
+  if (currentTs !== null && incomingTs !== null) {
+    return incomingTs < currentTs;
+  }
+
+  return false;
 }
 
 export function parseSupervisorStatus(value: unknown): SupervisorStatus {
@@ -478,16 +566,29 @@ export function normalizeMeta(current: StatusMeta, patch?: RawStatusMeta): Statu
   };
 }
 
+function areExportMetaEqual(a: ExportMeta | null, b: ExportMeta | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.mode === b.mode &&
+    a.status === b.status &&
+    a.exportedAt === b.exportedAt &&
+    a.note === b.note
+  );
+}
+
 export function areMetaEqual(a: StatusMeta, b: StatusMeta): boolean {
   return (
     a.supervisorStatus === b.supervisorStatus &&
     a.streamConnectionStatus === b.streamConnectionStatus &&
     a.marketStatus === b.marketStatus &&
     a.dataStatus === b.dataStatus &&
+    a.dataSourceMode === b.dataSourceMode &&
     a.rankingUpdatedAt === b.rankingUpdatedAt &&
     a.sourceTimestamp === b.sourceTimestamp &&
     a.backendActiveCandidates === b.backendActiveCandidates &&
     a.dataSourceStatus === b.dataSourceStatus &&
+    areExportMetaEqual(a.exportMeta, b.exportMeta) &&
     a.lastError === b.lastError &&
     a.revision === b.revision &&
     a.endpointStatus.ranking === b.endpointStatus.ranking &&
