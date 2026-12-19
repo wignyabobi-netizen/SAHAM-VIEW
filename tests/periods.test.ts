@@ -316,11 +316,16 @@ test('Period 8: Public RankingTable hides Potensi Profit and internal target thr
   assert.equal(/>\s*5%\s*</.test(tableSrc), false);
   assert.equal(/>\s*10%\s*</.test(tableSrc), false);
   assert.equal(/>\s*20%\s*</.test(tableSrc), false);
-  // All 6 required column headers exist
-  assert.match(tableSrc, />\s*Ranking\s*</);
+  // Ranking and Analisis OpenCode columns removed; 8 required column headers exist
+  assert.equal(/>\s*Ranking\s*</.test(tableSrc), false);
+  assert.equal(/>\s*Analisis OpenCode\s*</.test(tableSrc), false);
+  assert.match(tableSrc, /const COLUMN_COUNT = 8/);
   assert.match(tableSrc, />\s*Nama saham\s*</);
   assert.match(tableSrc, />\s*Prediksi\s*</);
   assert.match(tableSrc, />\s*Harga beli\s*</);
   assert.match(tableSrc, />\s*Harga jual\s*</);
+  assert.match(tableSrc, />\s*Skor kandidat\s*</);
+  assert.match(tableSrc, />\s*Kekuatan bukti\s*</);
+  assert.match(tableSrc, />\s*Status kandidat\s*</);
   assert.match(tableSrc, />\s*Keakuratan\s*</);
 });

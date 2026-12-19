@@ -1,5 +1,4 @@
 import { Fragment, useState } from 'react';
-import { UNAVAILABLE_ANALYSIS_LABEL } from '../data/opencodeAnalysis';
 import { PERIOD_LABELS, PERIOD_ORDER } from '../data/periods';
 import type {
   CandidateRow,
@@ -9,10 +8,9 @@ import type {
   PredictionPeriod,
   RowChangeMap,
   StatusMeta,
-  TrendStatus,
 } from '../types/ranking';
 
-const COLUMN_COUNT = 10;
+const COLUMN_COUNT = 8;
 
 interface RankingTableProps {
   rows: CandidateRow[];
@@ -24,41 +22,6 @@ interface RankingTableProps {
   cellChanges: CellChangeMap;
   rowChanges: RowChangeMap;
   onExpandSymbol: (symbol: string) => void;
-}
-
-function renderTrendIndicator(trend: TrendStatus) {
-  switch (trend) {
-    case 'NAIK':
-      return (
-        <span className="text-status-up trend-arrow-up" aria-label="NAIK">
-          ↑
-        </span>
-      );
-    case 'NEW':
-      return (
-        <span className="text-primary trend-arrow-up" aria-label="NEW">
-          ↑
-        </span>
-      );
-    case 'TURUN':
-      return (
-        <span className="text-status-down trend-arrow-down" aria-label="TURUN">
-          ↓
-        </span>
-      );
-    case 'REMOVED':
-      return (
-        <span className="text-on-surface-variant line-through" aria-label="REMOVED">
-          -
-        </span>
-      );
-    default:
-      return (
-        <span className="text-on-surface-variant" aria-label="STABIL">
-          -
-        </span>
-      );
-  }
 }
 
 function getRowAnimClass(dir?: 'up' | 'down' | 'new'): string {
@@ -181,12 +144,6 @@ export function RankingTable({
             <tr>
               <th
                 scope="col"
-                className="py-sm px-sm sm:px-md font-label text-label-sm text-on-surface-variant uppercase whitespace-nowrap w-14"
-              >
-                Ranking
-              </th>
-              <th
-                scope="col"
                 className="sticky left-0 z-20 bg-surface-container-low py-sm px-sm sm:px-md font-label text-label-sm text-on-surface-variant uppercase whitespace-nowrap border-r border-outline-variant sm:border-r-0"
               >
                 Nama saham
@@ -233,12 +190,6 @@ export function RankingTable({
               >
                 Keakuratan
               </th>
-              <th
-                scope="col"
-                className="py-sm px-sm sm:px-md font-label text-label-sm text-on-surface-variant uppercase min-w-[260px] max-w-[360px]"
-              >
-                Analisis OpenCode
-              </th>
             </tr>
           </thead>
           <tbody id="ranking-tbody" className="divide-y divide-outline-variant">
@@ -279,7 +230,6 @@ export function RankingTable({
                 const accuracyDisplay = item.accuracyMeasured
                   ? item.accuracy
                   : 'DATA BELUM MENCUKUPI';
-                const analysis = item.openCodeAnalysis;
 
                 return (
                   <Fragment key={`${selectedPeriod}-${item.ticker}`}>
@@ -301,18 +251,6 @@ export function RankingTable({
                         isRemoved ? 'text-on-surface-variant' : ''
                       } cursor-pointer select-none align-top focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary hover:bg-surface-container ${rowAnim}`}
                     >
-                      <td
-                        data-col="rank"
-                        className="py-sm px-sm sm:px-md font-mono text-mono-md tabular-nums whitespace-nowrap text-on-surface-variant"
-                      >
-                        <div className="inline-flex items-center gap-xs">
-                          <span className={isTop ? 'text-primary' : 'text-on-surface'}>
-                            {item.rank}
-                          </span>
-                          {renderTrendIndicator(item.trend)}
-                        </div>
-                      </td>
-
                       <td
                         data-col="ticker"
                         className={`sticky left-0 z-10 ${rowBg} py-sm px-sm sm:px-md font-mono text-mono-md whitespace-nowrap border-r border-outline-variant sm:border-r-0 ${getCellAnimClass(
@@ -383,28 +321,6 @@ export function RankingTable({
                       >
                         {accuracyDisplay}
                       </td>
-
-                      <td
-                        data-col="opencodeAnalysis"
-                        className="py-sm px-sm sm:px-md font-body text-body-sm min-w-[260px] max-w-[360px]"
-                      >
-                        {analysis ? (
-                          <div className="space-y-xs">
-                            <p className="text-on-surface leading-snug line-clamp-3 break-words">
-                              {analysis.summary}
-                            </p>
-                            {analysis.evidenceSufficient === false ? (
-                              <span className="block font-mono text-mono-sm text-primary uppercase">
-                                Bukti belum mencukupi
-                              </span>
-                            ) : null}
-                          </div>
-                        ) : (
-                          <span className="font-mono text-mono-sm text-on-surface-variant">
-                            {UNAVAILABLE_ANALYSIS_LABEL}
-                          </span>
-                        )}
-                      </td>
                     </tr>
 
                     {isExpanded && (
@@ -414,136 +330,20 @@ export function RankingTable({
                       >
                         <td
                           colSpan={COLUMN_COUNT}
-                          data-col="analysisDetail"
+                          data-col="detail"
                           className="py-md px-sm sm:px-md"
                         >
-                          <div className="detail-panel-enter space-y-md max-w-4xl">
-                            {analysis ? (
-                              <>
-                                <div className="space-y-xs">
-                                  <div className="font-label text-label-sm text-primary uppercase tracking-wider">
-                                    Analisis OpenCode · {item.ticker} ({periodLabel})
-                                  </div>
-                                  <p className="font-body text-body-sm text-on-surface leading-relaxed whitespace-pre-wrap break-words">
-                                    {analysis.summary}
-                                  </p>
-                                  {analysis.evidenceSufficient === false ? (
-                                    <p className="font-mono text-mono-sm text-primary uppercase">
-                                      Status bukti: Bukti data aktual belum mencukupi untuk kesimpulan kuat.
-                                    </p>
-                                  ) : null}
-                                </div>
+                          <div className="detail-panel-enter space-y-sm max-w-4xl">
+                            {item.reason ? (
+                              <p className="font-body text-body-sm text-on-surface leading-relaxed whitespace-pre-wrap break-words">
+                                {item.reason}
+                              </p>
+                            ) : null}
 
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-md border-t border-outline-variant pt-sm">
-                                  {analysis.detectionReason ? (
-                                    <div className="space-y-xs">
-                                      <div className="font-label text-label-sm text-on-surface-variant uppercase">
-                                        1. Alasan Terdeteksi
-                                      </div>
-                                      <p className="font-body text-body-sm text-on-surface leading-relaxed whitespace-pre-wrap break-words">
-                                        {analysis.detectionReason}
-                                      </p>
-                                    </div>
-                                  ) : null}
-
-                                  {analysis.supportingEvidence ? (
-                                    <div className="space-y-xs">
-                                      <div className="font-label text-label-sm text-on-surface-variant uppercase">
-                                        2. Bukti Pendukung (Data Aktual)
-                                      </div>
-                                      <p className="font-body text-body-sm text-on-surface leading-relaxed whitespace-pre-wrap break-words">
-                                        {analysis.supportingEvidence}
-                                      </p>
-                                    </div>
-                                  ) : null}
-
-                                  {analysis.riskFactors ? (
-                                    <div className="space-y-xs">
-                                      <div className="font-label text-label-sm text-on-surface-variant uppercase">
-                                        3. Faktor Penghambat / Risiko
-                                      </div>
-                                      <p className="font-body text-body-sm text-on-surface leading-relaxed whitespace-pre-wrap break-words">
-                                        {analysis.riskFactors}
-                                      </p>
-                                    </div>
-                                  ) : null}
-
-                                  {analysis.conclusion ? (
-                                    <div className="space-y-xs">
-                                      <div className="font-label text-label-sm text-on-surface-variant uppercase">
-                                        4. Kesimpulan Kondisi
-                                      </div>
-                                      <p className="font-body text-body-sm text-on-surface leading-relaxed whitespace-pre-wrap break-words">
-                                        {analysis.conclusion}
-                                      </p>
-                                    </div>
-                                  ) : null}
-                                </div>
-
-                                {(analysis.facts.length > 0 ||
-                                  analysis.modelInterpretation ||
-                                  analysis.uncertainty) ? (
-                                  <div className="grid grid-cols-1 md:grid-cols-3 gap-md border-t border-outline-variant pt-sm">
-                                    {analysis.facts.length > 0 ? (
-                                      <div className="space-y-xs">
-                                        <div className="font-label text-label-sm text-on-surface-variant uppercase">
-                                          Fakta Data
-                                        </div>
-                                        <ul className="list-disc pl-lg space-y-xs font-body text-body-sm text-on-surface">
-                                          {analysis.facts.map((fact, fIdx) => (
-                                            <li key={fIdx} className="break-words">
-                                              {fact}
-                                            </li>
-                                          ))}
-                                        </ul>
-                                      </div>
-                                    ) : null}
-
-                                    {analysis.modelInterpretation ? (
-                                      <div className="space-y-xs">
-                                        <div className="font-label text-label-sm text-on-surface-variant uppercase">
-                                          Interpretasi Model
-                                        </div>
-                                        <p className="font-body text-body-sm text-on-surface leading-relaxed whitespace-pre-wrap break-words">
-                                          {analysis.modelInterpretation}
-                                        </p>
-                                      </div>
-                                    ) : null}
-
-                                    {analysis.uncertainty ? (
-                                      <div className="space-y-xs">
-                                        <div className="font-label text-label-sm text-on-surface-variant uppercase">
-                                          Ketidakpastian
-                                        </div>
-                                        <p className="font-body text-body-sm text-on-surface leading-relaxed whitespace-pre-wrap break-words">
-                                          {analysis.uncertainty}
-                                        </p>
-                                      </div>
-                                    ) : null}
-                                  </div>
-                                ) : null}
-                              </>
-                            ) : (
-                              <div className="space-y-xs">
-                                <div className="font-label text-label-sm text-on-surface-variant uppercase">
-                                  Analisis OpenCode
-                                </div>
-                                <p className="font-mono text-mono-sm text-on-surface-variant">
-                                  {UNAVAILABLE_ANALYSIS_LABEL}
-                                </p>
-                                {item.reason ? (
-                                  <p className="font-body text-body-sm text-on-surface leading-relaxed whitespace-pre-wrap break-words">
-                                    {item.reason}
-                                  </p>
-                                ) : null}
-                              </div>
-                            )}
-
-                            <div className="font-mono text-mono-sm text-on-surface-variant tabular-nums border-t border-outline-variant pt-sm">
+                            <div className={`font-mono text-mono-sm text-on-surface-variant tabular-nums ${item.reason ? 'border-t border-outline-variant pt-sm' : ''}`}>
                               SUMBER: {item.source} · DATA: {item.dataStatus} · WAKTU PREDIKSI:{' '}
                               {item.predictionTimestamp || item.sourceTimestamp}
                               {item.predictionId ? ` · ID: ${item.predictionId}` : ''}
-                              {analysis?.updatedAt ? ` · DIPERBARUI: ${analysis.updatedAt}` : ''}
                               {item.accuracyMeasured && item.accuracyEvidence.accuracyValidationId
                                 ? ` · VAL: ${item.accuracyEvidence.accuracyValidationId}`
                                 : ''}

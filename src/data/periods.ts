@@ -4,12 +4,6 @@ import {
   parseStrictJsonNumber,
   sanitizeStaticRows,
 } from './normalizers';
-import {
-  applyAnalysesToPeriodMap,
-  doesAnalysisMatchCandidate,
-  extractPayloadAnalyses,
-  normalizeOpenCodeAnalysis,
-} from './opencodeAnalysis';
 import type {
   CandidateRow,
   PeriodRankingStats,
@@ -381,18 +375,7 @@ export function normalizePeriodRankings(
       ? sanitizeStaticRows([normalized])[0]
       : normalized;
 
-    const inlineAnalysisRaw = item.opencode_analysis ?? item.analysis_opencode;
-    const inlineAnalysis = normalizeOpenCodeAnalysis(inlineAnalysisRaw);
-    const matchedInlineAnalysis =
-      inlineAnalysis && doesAnalysisMatchCandidate(inlineAnalysis, baseRow, false)
-        ? inlineAnalysis
-        : null;
-
-    const finalRow = matchedInlineAnalysis
-      ? { ...baseRow, openCodeAnalysis: matchedInlineAnalysis }
-      : baseRow;
-
-    rankingsByPeriod[period].push(finalRow);
+    rankingsByPeriod[period].push(baseRow);
     stats.eligibleCount += 1;
   };
 
@@ -416,14 +399,8 @@ export function normalizePeriodRankings(
     rankingsByPeriod[period] = sortAndAssignPeriodRanks(rankingsByPeriod[period]);
   }
 
-  const externalAnalyses = extractPayloadAnalyses(payload);
-  const finalRankingsByPeriod =
-    externalAnalyses.length > 0
-      ? applyAnalysesToPeriodMap(rankingsByPeriod, externalAnalyses)
-      : rankingsByPeriod;
-
   return {
-    rankingsByPeriod: finalRankingsByPeriod,
+    rankingsByPeriod,
     statsByPeriod,
     unassignedRejected,
     hasExplicitPeriodData,

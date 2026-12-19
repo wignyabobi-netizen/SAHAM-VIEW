@@ -674,7 +674,6 @@ export function normalizeCandidate(
     sourceTimestamp,
     fetchTimestamp,
     reason: !isBlank(rawReason) ? String(rawReason).trim() : null,
-    openCodeAnalysis: null,
   };
 }
 
@@ -843,10 +842,7 @@ export function areCandidatesEqual(a: CandidateRow[], b: CandidateRow[]): boolea
       x.dataStatus !== y.dataStatus ||
       x.source !== y.source ||
       x.sourceTimestamp !== y.sourceTimestamp ||
-      x.reason !== y.reason ||
-      x.openCodeAnalysis?.summary !== y.openCodeAnalysis?.summary ||
-      x.openCodeAnalysis?.updatedAt !== y.openCodeAnalysis?.updatedAt ||
-      x.openCodeAnalysis?.revision !== y.openCodeAnalysis?.revision
+      x.reason !== y.reason
     ) {
       return false;
     }

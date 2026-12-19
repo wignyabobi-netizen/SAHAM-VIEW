@@ -13,18 +13,11 @@ import {
   sanitizeStaticRows,
 } from '../data/normalizers';
 import {
-  applyAnalysesToPeriodMap,
-  doesAnalysisMatchCandidate,
-  mergeAnalysisSafe,
-  normalizeOpenCodeAnalysis,
-} from '../data/opencodeAnalysis';
-import {
   createEmptyPeriodRankings,
   createEmptyPeriodStatsMap,
   extractRawRankingByPeriod,
   getPeriodCounts,
   normalizePeriodRankings,
-  PERIOD_ORDER,
 } from '../data/periods';
 import type {
   CandidateRow,
@@ -32,12 +25,10 @@ import type {
   DataSourceMode,
   EndpointHealth,
   EndpointStatusMap,
-  OpenCodeAnalysis,
   PeriodRankingsMap,
   PeriodStatsMap,
   PredictionPeriod,
   RawCandidateInput,
-  RawOpenCodeAnalysis,
   RawStatusMeta,
   RowChangeMap,
   SnapshotPayload,
@@ -819,37 +810,13 @@ export function useSahamData() {
         return;
       }
 
-      const mergePreservingNewerAnalyses = (
-        prevMap: PeriodRankingsMap,
-        nextMap: PeriodRankingsMap
-      ): PeriodRankingsMap => {
-        const merged: PeriodRankingsMap = { ...nextMap };
-        for (const period of PERIOD_ORDER) {
-          const prevRows = prevMap[period];
-          if (prevRows.length === 0) continue;
-          merged[period] = nextMap[period].map((row) => {
-            const existing = prevRows.find((prev) =>
-              prev.ticker === row.ticker &&
-              prev.predictionPeriod === row.predictionPeriod &&
-              (prev.predictionId === row.predictionId || (!prev.predictionId && !row.predictionId))
-            );
-            if (!existing?.openCodeAnalysis) return row;
-            if (!doesAnalysisMatchCandidate(existing.openCodeAnalysis, row, false)) return row;
-            const safe = mergeAnalysisSafe(existing.openCodeAnalysis, row.openCodeAnalysis);
-            return safe === row.openCodeAnalysis ? row : { ...row, openCodeAnalysis: safe };
-          });
-        }
-        return merged;
-      };
-
       const applyPeriodMap = (nextMap: PeriodRankingsMap, nextStatsMap: PeriodStatsMap, nextUnassigned: number) => {
         const activePeriod = selectedPeriodRef.current;
         const prevActive = rankingsByPeriodRef.current[activePeriod];
-        const mergedMap = mergePreservingNewerAnalyses(rankingsByPeriodRef.current, nextMap);
-        const nextActive = mergedMap[activePeriod];
-        rankingsByPeriodRef.current = mergedMap;
+        const nextActive = nextMap[activePeriod];
+        rankingsByPeriodRef.current = nextMap;
         if (mountedRef.current) {
-          setRankingsByPeriod(mergedMap);
+          setRankingsByPeriod(nextMap);
           setStatsByPeriod(nextStatsMap);
           setUnassignedRejected(nextUnassigned);
         }
@@ -907,24 +874,6 @@ export function useSahamData() {
     },
     [applySnapshot, markInvalidPayload, updateMeta]
   );
-
-  const applyAnalysis = useCallback((input: RawOpenCodeAnalysis | RawOpenCodeAnalysis[]) => {
-    const rawList = Array.isArray(input) ? input : [input];
-    const normalized: OpenCodeAnalysis[] = [];
-    for (const entry of rawList) {
-      const parsed = normalizeOpenCodeAnalysis(entry);
-      if (parsed) normalized.push(parsed);
-    }
-    if (normalized.length === 0) return;
-
-    const updatedMap = applyAnalysesToPeriodMap(rankingsByPeriodRef.current, normalized);
-    if (updatedMap === rankingsByPeriodRef.current) return;
-
-    rankingsByPeriodRef.current = updatedMap;
-    if (mountedRef.current) {
-      setRankingsByPeriod(updatedMap);
-    }
-  }, []);
 
   const loadSymbolDetail = useCallback(async (symbol: string) => {
     const upper = symbol.trim().toUpperCase();
@@ -1172,33 +1121,14 @@ export function useSahamData() {
         }
       };
 
-      const handleAnalysisEvent = (event: Event) => {
-        const msg = event as MessageEvent<string>;
-        if (msg.lastEventId) {
-          if (msg.lastEventId === lastEventIdRef.current) return;
-          lastEventIdRef.current = msg.lastEventId;
-        }
-        try {
-          const parsed = JSON.parse(msg.data) as unknown;
-          if (Array.isArray(parsed)) {
-            applyAnalysis(parsed as RawOpenCodeAnalysis[]);
-          } else if (parsed && typeof parsed === 'object') {
-            applyAnalysis(parsed as RawOpenCodeAnalysis);
-          }
-        } catch {
-          markInvalidPayload('Frame analisis OpenCode SSE gagal diparse sebagai JSON.');
-        }
-      };
-
       es.addEventListener('open', handleOpen);
       es.addEventListener('message', handleRankingEvent);
       es.addEventListener('ranking', handleRankingEvent);
       es.addEventListener('update', handleRankingEvent);
       es.addEventListener('status', handleStatusEvent);
-      es.addEventListener('analysis', handleAnalysisEvent);
       es.addEventListener('error', handleError);
     },
-    [applyAnalysis, applyPayload, applySnapshot, fetchSnapshot, isOlderRevision, markInvalidPayload, setStatus, updateMeta]
+    [applyPayload, applySnapshot, fetchSnapshot, isOlderRevision, markInvalidPayload, setStatus, updateMeta]
   );
 
   const connect = useCallback(
@@ -1241,7 +1171,6 @@ export function useSahamData() {
     window.SahamIntelligence = {
       setStatus,
       applySnapshot,
-      applyAnalysis,
       update: applyPayload,
       connect: (baseUrl?: string) => {
         void connect(baseUrl ?? '');
@@ -1269,7 +1198,7 @@ export function useSahamData() {
       closeEventSource();
       delete window.SahamIntelligence;
     };
-  }, [applyAnalysis, applyPayload, applySnapshot, closeEventSource, connect, disconnect, reset, setStatus]);
+  }, [applyPayload, applySnapshot, closeEventSource, connect, disconnect, reset, setStatus]);
 
   const activeRows = rankingsByPeriod[selectedPeriod];
   const activePeriodStats = statsByPeriod[selectedPeriod];
