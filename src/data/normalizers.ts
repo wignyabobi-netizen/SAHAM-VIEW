@@ -618,6 +618,12 @@ export function normalizeCandidate(
       : undefined;
 
   const scoreRaw = parseStrictJsonNumber(item.score);
+  const scoreFormatted = scoreRaw !== null ? ID_NUMBER_PRICE.format(scoreRaw) : '—';
+  const evidenceStrength =
+    getNonEmptyString(item.evidence_strength ?? item.kekuatan_bukti)?.toUpperCase() ?? null;
+  const candidateStatus =
+    getNonEmptyString(item.candidate_status ?? item.status_kandidat)?.toUpperCase() ?? null;
+  const predictionId = getNonEmptyString(item.prediction_id);
   const riskRewardRaw =
     typeof item.risk_reward === 'number' && Number.isFinite(item.risk_reward) && item.risk_reward > 0
       ? item.risk_reward
@@ -628,6 +634,7 @@ export function normalizeCandidate(
   return {
     rank,
     backendRank,
+    predictionId,
     ticker,
     companyName: getNonEmptyString(item.company_name) ?? undefined,
     predictionPeriod,
@@ -644,6 +651,9 @@ export function normalizeCandidate(
     targetChangePct,
     netTargetChangePct,
     score: scoreRaw,
+    scoreFormatted,
+    evidenceStrength,
+    candidateStatus,
     riskRewardRaw,
     netReturn: netReturnVal,
     accuracy: accuracyResult.display,
@@ -664,6 +674,7 @@ export function normalizeCandidate(
     sourceTimestamp,
     fetchTimestamp,
     reason: !isBlank(rawReason) ? String(rawReason).trim() : null,
+    openCodeAnalysis: null,
   };
 }
 
@@ -816,6 +827,7 @@ export function areCandidatesEqual(a: CandidateRow[], b: CandidateRow[]): boolea
     const y = b[i];
     if (
       x.rank !== y.rank ||
+      x.predictionId !== y.predictionId ||
       x.ticker !== y.ticker ||
       x.companyName !== y.companyName ||
       x.predictionPeriod !== y.predictionPeriod ||
@@ -824,11 +836,17 @@ export function areCandidatesEqual(a: CandidateRow[], b: CandidateRow[]): boolea
       x.buyLot !== y.buyLot ||
       x.sellPrice !== y.sellPrice ||
       x.sellLot !== y.sellLot ||
+      x.scoreFormatted !== y.scoreFormatted ||
+      x.evidenceStrength !== y.evidenceStrength ||
+      x.candidateStatus !== y.candidateStatus ||
       x.accuracy !== y.accuracy ||
       x.dataStatus !== y.dataStatus ||
       x.source !== y.source ||
       x.sourceTimestamp !== y.sourceTimestamp ||
-      x.reason !== y.reason
+      x.reason !== y.reason ||
+      x.openCodeAnalysis?.summary !== y.openCodeAnalysis?.summary ||
+      x.openCodeAnalysis?.updatedAt !== y.openCodeAnalysis?.updatedAt ||
+      x.openCodeAnalysis?.revision !== y.openCodeAnalysis?.revision
     ) {
       return false;
     }

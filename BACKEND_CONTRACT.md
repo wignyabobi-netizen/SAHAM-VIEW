@@ -1,6 +1,54 @@
-# SAHAM-VIEW Static Export & Four-Period Backend Contract
+# SAHAM-VIEW Static Export, Four-Period & OpenCode Analysis Contract
 
 SAHAM-VIEW adalah website publik **read-only** yang dapat dibuka dari HP, tablet, maupun laptop tanpa login, tanpa tunnel (`OpenTunnel`, `Cloudflare Tunnel`, `localhost.run`, `ngrok`), dan tanpa koneksi ke `127.0.0.1` komputer pengunjung.
+
+## Status Integrasi OpenCode pada Repository Ini
+
+Repository frontend `SAHAM-VIEW` **tidak memiliki runtime OpenCode maupun sesi AI internal** (dan sengaja tidak menjalankan sesi AI kedua). Integrasi dilakukan melalui **kontrak data terstruktur** dari sesi OpenCode / backend `SAHAM-Intelligence`:
+
+1. **Ekspor Statis (`public/rankings.json`)**: OpenCode mengekspor narasi pada properti `opencode_analyses` (atau `analyses_by_prediction`, atau `opencode_analysis` di dalam kandidat).
+2. **Live API / SSE (opsional, same-origin)**: Event SSE bernama `analysis` pada `/api/ranking/stream`, atau disertakan pada respons `/api/ranking`.
+3. **Bridge lokal (`window.SahamIntelligence.applyAnalysis(...)`)**: Memungkinkan sesi OpenCode yang terhubung mendorong narasi terbaru tanpa mengubah harga beli, harga jual, skor, ranking, atau prediksi.
+
+Bila narasi OpenCode belum tersedia untuk suatu kandidat, tabel wajib menampilkan **`Analisis belum tersedia`** (tidak pernah mengarang teks).
+
+## Kolom Tabel Candidate Ranking (10 Kolom)
+
+`Ranking | Nama saham | Prediksi | Harga beli | Harga jual | Skor kandidat | Kekuatan bukti | Status kandidat | Keakuratan | Analisis OpenCode`
+
+- Tidak ada kolom `Potensi Profit`.
+- Tidak ada rumus internal atau ambang target minimum (`2%`, `5%`, `10%`, `20%`) pada tabel publik.
+- Narasi singkat di tabel dibatasi maksimal **4 kalimat**. Klik baris (atau `Enter`/`Space`) untuk membuka detail terstruktur tanpa berpindah halaman.
+
+## Struktur Data Narasi OpenCode (`RawOpenCodeAnalysis`)
+
+```json
+{
+  "prediction_id": "pred-20261219-bbca-1d",
+  "symbol": "BBCA",
+  "prediction_period": "1D",
+  "source": "OPENCODE",
+  "generated_at": "2026-12-19T02:10:00Z",
+  "updated_at": "2026-12-19T02:15:00Z",
+  "revision": 2,
+  "summary": "Ringkasan 2-4 kalimat berdasarkan data aktual.",
+  "detection_reason": "Alasan kandidat terdeteksi berdasarkan data aktual.",
+  "supporting_evidence": "Bukti pendukung berdasarkan data aktual.",
+  "risk_factors": "Faktor penghambat atau risiko.",
+  "conclusion": "Kesimpulan kondisi kandidat.",
+  "evidence_sufficient": true,
+  "facts": ["Fakta data aktual 1"],
+  "model_interpretation": "Interpretasi model terhadap data.",
+  "uncertainty": "Keterbatasan atau ketidakpastian evaluasi."
+}
+```
+
+Aturan validasi ketat:
+- `symbol`, `prediction_period`, dan `prediction_id` harus **cocok** dengan kandidat target; narasi lintas ticker, lintas periode, atau beda `prediction_id` otomatis ditolak.
+- **Anti-overwrite**: Narasi dengan `revision` lebih kecil atau timestamp `updated_at`/`generated_at` lebih lama tidak akan menimpa narasi terbaru.
+- **Tanpa mutasi**: Narasi OpenCode tidak pernah mengubah `rank`, `buy_price`, `sell_price`, `score`, `evidence_strength`, `candidate_status`, `accuracy`, maupun `prediction_period`.
+- Jika `evidence_sufficient === false`, UI menampilkan penanda eksplisit `Bukti belum mencukupi`.
+- Target harga selalu diberi konteks sebagai estimasi model, bukan hasil yang dijamin.
 
 ## Empat Periode Prediksi & Aturan Seleksi Internal
 
@@ -11,28 +59,12 @@ SAHAM-VIEW adalah website publik **read-only** yang dapat dibuka dari HP, tablet
 | `1M` | `1 bulan` | `10%` |
 | `1Y` | `1 tahun` | `20%` |
 
-- Rumus dasar target perubahan harga: `((sell_price - buy_price) / buy_price) * 100`.
-- Jika `transaction_costs` (`buy_fee_pct`, `sell_fee_pct`) tersedia dari backend, perhitungan kelayakan memperhitungkan biaya transaksi tersebut. Frontend tidak mengarang tarif biaya broker bila tidak dikonfigurasi.
-- Target minimum bersifat **aturan seleksi internal** dan **tidak ditampilkan** pada tabel publik. Target tersebut adalah estimasi model, bukan jaminan keuntungan.
-- Kandidat di bawah ambang minimum periode terkait otomatis ditolak dari ranking periode tersebut.
-- Keempat periode dipisahkan secara ketat dan memiliki ranking, harga target, serta evaluasi keakuratan masing-masing.
-- Urutan ranking **tidak pernah** ditentukan semata-mata oleh besarnya persentase target perubahan harga: frontend mempertahankan urutan `period_rank`/`rank` dari backend bila lengkap & unik, atau mengurutkan berdasarkan indikator kualitas model (`score` → keakuratan historis terverifikasi horizon sama → `risk_reward` → `backendRank` → ticker).
+- Rumus dasar target: `((sell_price - buy_price) / buy_price) * 100` (memperhitungkan `transaction_costs` bila disediakan backend).
+- Urutan ranking per periode mengikuti `period_rank`/`rank` backend atau indikator kualitas (`score` → keakuratan terverifikasi horizon sama → `risk_reward` → `backendRank` → ticker), tidak semata-mata berdasarkan persentase target harga.
+- Anti-leakage: `reference_price_timestamp > prediction_timestamp` ditolak.
+- Keakuratan mempertahankan 10 syarat bukti lama + kecocokan horizon + pemeriksaan belum jatuh tempo.
 
-## Kolom Tabel Publik (6 Kolom)
-
-`Ranking | Nama saham | Prediksi | Harga beli | Harga jual | Keakuratan`
-
-- Tidak ada kolom `Potensi Profit`.
-- Tidak ada rumus internal atau ambang target minimum pada tabel publik.
-- Bila bukti keakuratan historis belum lengkap, belum jatuh tempo, atau berbeda horizon dari periode prediksi, frontend menampilkan `DATA BELUM MENCUKUPI` (internal: `BELUM TERUKUR`).
-
-## Prioritas Pengambilan Data Frontend
-
-1. **Prioritas 1 — Live API (same-origin, opsional)**: `/api/ranking`, `/api/system/status`, `/api/market/status`, `/health`, serta SSE `/api/ranking/stream`. Indikator: `DATA LIVE API`.
-2. **Prioritas 2 — Ekspor Statis (`/rankings.json`)**: Jika API tidak tersedia, gagal, 404, atau mengembalikan HTML SPA, frontend membaca `/rankings.json`. Tidak membuka SSE, tidak melabeli `LIVE` (`LIVE_VERIFIED` disanitasi menjadi `HISTORICAL`), dan mempertahankan `supervisor_status: "UNKNOWN"`. Indikator: `DATA EKSPOR STATIS` / `DATA BELUM TERSEDIA` / `DATA KEDALUWARSA`.
-3. **Prioritas 3 — Tidak Tersedia**: Jika `/rankings.json` hilang (404) atau JSON rusak, tampilkan state kosong jujur beserta pesan error.
-
-## Format `public/rankings.json` untuk OpenCode
+## Format `public/rankings.json` (Kosong Jujur)
 
 ```json
 {
@@ -43,6 +75,7 @@ SAHAM-VIEW adalah website publik **read-only** yang dapat dibuka dari HP, tablet
     "1M": [],
     "1Y": []
   },
+  "opencode_analyses": [],
   "meta": {
     "supervisor_status": "UNKNOWN",
     "market_status": "UNKNOWN",
@@ -59,44 +92,3 @@ SAHAM-VIEW adalah website publik **read-only** yang dapat dibuka dari HP, tablet
   }
 }
 ```
-
-Catatan:
-- `ranking_by_period` diprioritaskan jika tersedia. Jika backend hanya mengirim `ranking: [...]`, setiap kandidat wajib membawa `prediction_period` (alias: `period`, `horizon`) agar masuk ke periode yang benar. Kandidat tanpa periode valid tidak dimasukkan ke tabel periode mana pun.
-- `meta.transaction_costs` (opsional): `{ "buy_fee_pct": <number>, "sell_fee_pct": <number> }`. Bila tidak disediakan, jangan mengisi angka fiktif.
-
-## Field Kandidat
-
-### Wajib
-- `symbol` (`string`, regex `^[A-Z0-9][A-Z0-9.-]{0,11}$`)
-- `prediction_period` (`1D` | `1W` | `1M` | `1Y`; alias: `period`, `horizon`)
-- `buy_price`, `sell_price` (JSON `number` positif — bukan string berformat seperti `"9.800"`)
-- `verification_status` (`VERIFIED` | `TERVERIFIKASI` | `PASSED_VERIFICATION` | `VERIFICATION_PASSED`)
-- `verification_evidence_id`, `verification_timestamp` (ISO-8601), `validation_method`
-- `data_status` (`LIVE_VERIFIED` hanya Live API, `DELAYED`, `END_OF_DAY`, `HISTORICAL`; tolak `STALE`, `INVALID`, `UNAVAILABLE`, `UNKNOWN`)
-- `source`, `source_timestamp` (ISO-8601)
-
-### Opsional & Anti-Leakage
-- `company_name` (`string | null`)
-- `period_rank` / `rank` (JSON integer positif)
-- `score` (JSON `number`), `risk_reward` (JSON `number` positif)
-- `prediction_timestamp` / `predicted_at` (ISO-8601)
-- `reference_price_timestamp` (ISO-8601; bila `> prediction_timestamp`, kandidat ditolak karena kebocoran harga masa depan)
-- `maturity_timestamp` / `due_at` (ISO-8601; bila `> accuracy_evaluated_at`, keakuratan belum dihitung)
-- `evaluation_outcome` (`PENDING` / `OPEN` / `NOT_DUE` / `BELUM_JATUH_TEMPO` tidak dihitung sebagai hasil aktual)
-- `buy_fee_pct`, `sell_fee_pct` (JSON `number` non-negatif `< 50`)
-- `ranking_change` (`NEW` | `NAIK` | `TURUN` | `STABIL` | `REMOVED` atau delta)
-- `ranking_reason` (`string | null`)
-
-## 10 Syarat Bukti Keakuratan (Mekanisme Lama Dipertahankan)
-
-Frontend selalu menampilkan `DATA BELUM MENCUKUPI` (internal `BELUM TERUKUR`) kecuali seluruh syarat berikut valid dan konsisten:
-1. `accuracy`: JSON `number` (`0..1` atau `0..100`)
-2. `evaluation_status`: `VALID` | `VERIFIED` | `EVALUATED` | `OUT_OF_SAMPLE_VALID` | `PASSED`
-3. `accuracy_method`: `string`
-4. `accuracy_validation_id`: `string`
-5. `accuracy_horizon`: `string` dan **harus sesuai dengan periode prediksi kandidat**
-6. `dataset_reference`: `string`
-7. `accuracy_evaluated_at`: ISO-8601 valid
-8. `leakage_free` (atau `no_lookahead_bias`): `true`
-9. `horizon_reached`: `true`
-10. `accuracy_sample_size > 0`, `successful_sample_count >= 0`, `failed_sample_count >= 0`, `successful + failed === sample_size`, selisih konsistensi `<= 0.5%`.

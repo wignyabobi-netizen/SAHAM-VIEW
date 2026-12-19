@@ -127,6 +127,7 @@ export interface RawCandidateInput {
   no_lookahead_bias?: boolean | null;
 
   // Four-period prediction fields
+  prediction_id?: string | null;
   prediction_period?: string | null;
   period?: string | null;
   horizon?: string | null;
@@ -139,6 +140,12 @@ export interface RawCandidateInput {
   buy_fee_pct?: number | null;
   sell_fee_pct?: number | null;
   evaluation_outcome?: string | null;
+  evidence_strength?: string | null;
+  kekuatan_bukti?: string | null;
+  candidate_status?: string | null;
+  status_kandidat?: string | null;
+  opencode_analysis?: RawOpenCodeAnalysis | null;
+  analysis_opencode?: RawOpenCodeAnalysis | null;
 
   // Legacy camelCase compatibility aliases (still subject to strict validation)
   ticker?: string | null;
@@ -152,6 +159,47 @@ export interface RawCandidateInput {
   summary?: string | null;
   catalyst?: string | null;
   notes?: string | null;
+}
+
+export interface RawOpenCodeAnalysis {
+  prediction_id?: string | null;
+  symbol?: string | null;
+  ticker?: string | null;
+  prediction_period?: string | null;
+  period?: string | null;
+  horizon?: string | null;
+  source?: string | null;
+  generated_at?: string | null;
+  updated_at?: string | null;
+  revision?: number | string | null;
+  summary?: string | null;
+  detection_reason?: string | null;
+  supporting_evidence?: string | null;
+  risk_factors?: string | null;
+  conclusion?: string | null;
+  evidence_sufficient?: boolean | null;
+  facts?: string[] | null;
+  model_interpretation?: string | null;
+  uncertainty?: string | null;
+}
+
+export interface OpenCodeAnalysis {
+  predictionId: string | null;
+  ticker: string | null;
+  predictionPeriod: PredictionPeriod | null;
+  source: string;
+  generatedAt: string | null;
+  updatedAt: string | null;
+  revision: number | null;
+  summary: string;
+  detectionReason: string | null;
+  supportingEvidence: string | null;
+  riskFactors: string | null;
+  conclusion: string | null;
+  evidenceSufficient: boolean | null;
+  facts: string[];
+  modelInterpretation: string | null;
+  uncertainty: string | null;
 }
 
 export interface RawStatusMeta {
@@ -197,6 +245,7 @@ export type RawRankingByPeriod = Partial<Record<PredictionPeriod, RawCandidateIn
 export interface CanonicalRankingResponse {
   ranking: RawCandidateInput[];
   ranking_by_period?: RawRankingByPeriod;
+  opencode_analyses?: RawOpenCodeAnalysis[] | null;
   meta?: RawStatusMeta;
   export?: RawExportMeta | null;
   revision?: number | string | null;
@@ -207,6 +256,8 @@ export interface SnapshotPayload {
   ranking_by_period?: RawRankingByPeriod;
   rankings_by_period?: RawRankingByPeriod;
   periods?: RawRankingByPeriod;
+  opencode_analyses?: RawOpenCodeAnalysis[] | null;
+  analyses_by_prediction?: Record<string, RawOpenCodeAnalysis> | null;
   /** Legacy compatibility aliases */
   rankings?: RawCandidateInput[];
   candidates?: RawCandidateInput[];
@@ -220,6 +271,7 @@ export interface SnapshotPayload {
 export interface CandidateRow {
   rank: number;
   backendRank: number | null;
+  predictionId: string | null;
   ticker: string;
   companyName?: string;
   predictionPeriod: PredictionPeriod | null;
@@ -236,6 +288,9 @@ export interface CandidateRow {
   targetChangePct: number | null;
   netTargetChangePct: number | null;
   score: number | null;
+  scoreFormatted: string;
+  evidenceStrength: string | null;
+  candidateStatus: string | null;
   riskRewardRaw: number | null;
   netReturn?: string;
   accuracy: string;
@@ -251,6 +306,7 @@ export interface CandidateRow {
   sourceTimestamp: string;
   fetchTimestamp: string | null;
   reason: string | null;
+  openCodeAnalysis: OpenCodeAnalysis | null;
 }
 
 export interface NormalizationResult {
@@ -293,6 +349,7 @@ export type RowChangeMap = Record<string, Exclude<ChangeDirection, 'neutral'>>;
 export interface SahamIntelligenceAPI {
   setStatus: (meta: RawStatusMeta) => void;
   applySnapshot: (rows: RawCandidateInput[]) => void;
+  applyAnalysis: (input: RawOpenCodeAnalysis | RawOpenCodeAnalysis[]) => void;
   update: (payload: SnapshotPayload) => void;
   connect: (baseUrl?: string) => void;
   disconnect: () => void;
