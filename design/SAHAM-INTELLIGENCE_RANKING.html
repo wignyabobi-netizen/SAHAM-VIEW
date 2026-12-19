@@ -1,0 +1,435 @@
+<!DOCTYPE html><html lang="id"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SAHAM-INTELLIGENCE RANKING</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="33095726ff17ec05===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#FF6B00',
+        'on-primary': '#000000',
+        'accent': '#FF6B00',
+        'on-accent': '#000000',
+        'background': '#000000',
+        'on-background': '#F4F4F5',
+        'surface': '#050506',
+        'surface-container-low': '#09090B',
+        'surface-container': '#0E0E11',
+        'surface-container-high': '#16161A',
+        'on-surface': '#F4F4F5',
+        'on-surface-variant': '#9CA3AF',
+        'muted': '#71717A',
+        'outline': '#27272A',
+        'outline-variant': '#18181B',
+        'status-up': '#22C55E',
+        'status-down': '#EF4444',
+        'status-neutral': '#71717A',
+        'status-new': '#FF6B00',
+        'status-removed': '#52525B',
+      },
+      borderRadius: {
+        'none': '0px',
+        'xs': '2px',
+        'sm': '4px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+      },
+      fontFamily: {
+        'headline': ['"Space Grotesk"', 'sans-serif'],
+        'title': ['"Space Grotesk"', 'sans-serif'],
+        'body': ['"Geist"', 'sans-serif'],
+        'label': ['"Geist"', 'sans-serif'],
+        'mono': ['"Space Mono"', 'monospace'],
+      },
+      fontSize: {
+        'headline-md': ['16px', { lineHeight: '20px', letterSpacing: '0.04em', fontWeight: '700' }],
+        'title-sm': ['13px', { lineHeight: '18px', letterSpacing: '0.02em', fontWeight: '600' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-md': ['12px', { lineHeight: '14px', letterSpacing: '0.06em', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '14px', letterSpacing: '0.06em', fontWeight: '500' }],
+        'mono-md': ['12px', { lineHeight: '18px', letterSpacing: '-0.01em', fontWeight: '400' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'cell-flash': '100ms',
+      },
+      transitionDelay: {
+        'cell-flash': '0ms',
+      },
+      transitionTimingFunction: {
+        'cell-flash': 'ease-out',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&amp;display=swap" rel="stylesheet">
+  <style>
+    html, body { margin: 0; padding: 0; }
+    [hidden] { display: none !important; }
+    * { scrollbar-width: thin; scrollbar-color: #27272A #000000; }
+    .cell-updated { background-color: #16161A; color: #FF6B00; }
+  </style>
+</head>
+<body class="bg-background text-on-background antialiased m-0 p-0">
+  <div class="min-h-screen flex flex-col bg-background text-on-background p-md sm:p-xl">
+    <div class="w-full flex-1 border border-outline bg-surface flex flex-col">
+
+      <!-- STICKY TERMINAL HEADER -->
+      <header class="sticky top-0 z-20 bg-background border-b border-outline px-lg py-md">
+        <div class="flex flex-wrap items-center justify-between gap-x-lg gap-y-xs">
+          <div class="flex items-center gap-sm">
+            <span class="inline-block w-xs h-md bg-primary" aria-hidden="true"></span>
+            <h1 data-component-id="typography-display" data-component-type="typography" data-component-variant="display" data-design-text-token="headline-md" class="font-headline text-headline-md text-on-surface uppercase tracking-wider whitespace-nowrap">SAHAM INTELLIGENCE</h1>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-x-md gap-y-xs font-mono text-mono-sm tabular-nums">
+            <div class="flex items-center gap-xs whitespace-nowrap">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface-variant uppercase">STATUS:</span>
+              <span id="hdr-status" data-design-text-token="mono-sm" class="text-primary uppercase">RUNNING</span>
+            </div>
+
+            <span class="text-outline" aria-hidden="true">|</span>
+
+            <div class="flex items-center gap-xs whitespace-nowrap">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface-variant uppercase">MARKET:</span>
+              <span id="hdr-market" data-design-text-token="mono-sm" class="text-on-surface uppercase">OPEN / CLOSED</span>
+            </div>
+
+            <span class="text-outline" aria-hidden="true">|</span>
+
+            <div class="flex items-center gap-xs whitespace-nowrap">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface-variant uppercase">DATA:</span>
+              <span id="hdr-data" data-design-text-token="mono-sm" class="text-on-surface uppercase">LIVE / DELAYED</span>
+            </div>
+
+            <span class="text-outline" aria-hidden="true">|</span>
+
+            <div class="flex items-center gap-xs whitespace-nowrap">
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface-variant uppercase">LAST UPDATE:</span>
+              <span id="hdr-timestamp" data-design-text-token="mono-sm" class="text-on-surface-variant uppercase">—</span>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- MAIN SCROLLABLE RANKING TABLE -->
+      <main class="flex-1 w-full bg-surface">
+        <div class="w-full overflow-x-auto">
+          <div data-component-id="table-compact" data-component-type="table" data-component-variant="compact" class="w-full">
+            <table class="w-full border-collapse text-left">
+              <thead class="sticky top-0 z-10 bg-surface-container-low border-b border-outline">
+                <tr>
+                  <th scope="col" class="py-sm px-md font-label text-label-sm text-on-surface-variant uppercase whitespace-nowrap">
+                    <span data-design-text-token="label-sm">SAHAM</span>
+                  </th>
+                  <th scope="col" class="py-sm px-md font-label text-label-sm text-on-surface-variant uppercase text-right whitespace-nowrap">
+                    <span data-design-text-token="label-sm">HARGA BELI</span>
+                  </th>
+                  <th scope="col" class="py-sm px-md font-label text-label-sm text-on-surface-variant uppercase text-right whitespace-nowrap">
+                    <span data-design-text-token="label-sm">LOT BELI</span>
+                  </th>
+                  <th scope="col" class="py-sm px-md font-label text-label-sm text-on-surface-variant uppercase text-right whitespace-nowrap">
+                    <span data-design-text-token="label-sm">HARGA JUAL</span>
+                  </th>
+                  <th scope="col" class="py-sm px-md font-label text-label-sm text-on-surface-variant uppercase text-right whitespace-nowrap">
+                    <span data-design-text-token="label-sm">LOT JUAL</span>
+                  </th>
+                  <th scope="col" class="py-sm px-md font-label text-label-sm text-on-surface-variant uppercase text-right whitespace-nowrap">
+                    <span data-design-text-token="label-sm">AKURAT</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody id="ranking-tbody" class="divide-y divide-outline-variant">
+                <!-- Rows rendered and diff-updated via script -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </main>
+
+      <!-- TERMINAL STATUS FOOTER -->
+      <footer class="sticky bottom-0 z-10 bg-background border-t border-outline px-lg py-sm">
+        <div class="flex flex-wrap items-center justify-between gap-x-md gap-y-xs font-mono text-mono-sm text-on-surface-variant">
+          <span data-design-text-token="mono-sm" class="uppercase">URUTAN: PELUANG KEUNTUNGAN BERSIH TERTINGGI • DATA BELUM TERSEDIA: —</span>
+          <span id="ftr-count" data-design-text-token="mono-sm" class="tabular-nums uppercase">KANDIDAT: 12</span>
+        </div>
+      </footer>
+
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const tbody = document.getElementById('ranking-tbody');
+      const hdrStatus = document.getElementById('hdr-status');
+      const hdrMarket = document.getElementById('hdr-market');
+      const hdrData = document.getElementById('hdr-data');
+      const hdrTimestamp = document.getElementById('hdr-timestamp');
+      const ftrCount = document.getElementById('ftr-count');
+
+      // Honest initial state: no fabricated prices, lots, or accuracy percentages.
+      // Demonstrates all dynamic rank states: NEW, ↑ NAIK, ↓ TURUN, → STABIL, REMOVED.
+      const initialCandidates = [
+        { rank: 1,  ticker: 'BBCA', trend: 'NEW',     buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 2,  ticker: 'BMRI', trend: 'NAIK',    buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 3,  ticker: 'BBRI', trend: 'STABIL',  buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 4,  ticker: 'TLKM', trend: 'TURUN',   buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 5,  ticker: 'ASII', trend: 'NAIK',    buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 6,  ticker: 'ADRO', trend: 'STABIL',  buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 7,  ticker: 'UNTR', trend: 'NEW',     buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 8,  ticker: 'AMMN', trend: 'TURUN',   buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 9,  ticker: 'ICBP', trend: 'STABIL',  buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 10, ticker: 'KLBF', trend: 'NAIK',    buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 11, ticker: 'GOTO', trend: 'TURUN',   buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 12, ticker: 'BBNI', trend: 'STABIL',  buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 13, ticker: 'INDF', trend: 'NAIK',    buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 14, ticker: 'PGAS', trend: 'STABIL',  buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 15, ticker: 'PTBA', trend: 'TURUN',   buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 16, ticker: 'ITMG', trend: 'STABIL',  buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 17, ticker: 'MDKA', trend: 'NAIK',    buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 18, ticker: 'INKP', trend: 'STABIL',  buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 19, ticker: 'SMGR', trend: 'TURUN',   buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' },
+        { rank: 20, ticker: 'BREN', trend: 'REMOVED', buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' }
+      ];
+
+      let currentMap = new Map();
+
+      function getTrendIndicatorHTML(trend) {
+        switch (trend) {
+          case 'NAIK':
+            return '<span data-design-text-token="mono-md" class="text-status-up">↑</span>';
+          case 'NEW':
+            return '<span data-design-text-token="mono-md" class="text-primary">↑</span>';
+          case 'TURUN':
+            return '<span data-design-text-token="mono-md" class="text-status-down">↓</span>';
+          case 'REMOVED':
+            return '<span data-design-text-token="mono-md" class="text-on-surface-variant line-through">-</span>';
+          default:
+            return '<span data-design-text-token="mono-md" class="text-on-surface-variant">-</span>';
+        }
+      }
+
+      function renderTickerCellContent(item) {
+        const isRemoved = item.trend === 'REMOVED';
+        const isTop = item.rank === 1 && !isRemoved;
+        const tickerClass = isRemoved
+          ? 'text-on-surface-variant line-through'
+          : (isTop ? 'text-primary' : 'text-on-surface');
+
+        return (
+          '<div class="inline-flex items-center gap-xs">' +
+            '<span data-design-text-token="mono-md" class="' + tickerClass + '">' + item.ticker + '</span>' +
+            getTrendIndicatorHTML(item.trend) +
+          '</div>'
+        );
+      }
+
+      function createRowElement(item) {
+        const isRemoved = item.trend === 'REMOVED';
+        const isTop = item.rank === 1 && !isRemoved;
+        const tr = document.createElement('tr');
+        tr.dataset.ticker = item.ticker;
+        tr.className = isRemoved
+          ? 'bg-background text-on-surface-variant'
+          : (isTop ? 'bg-surface-container-low hover:bg-surface-container' : 'hover:bg-surface-container-low');
+
+        tr.innerHTML =
+          '<td data-col="ticker" class="py-sm px-md font-mono text-mono-md whitespace-nowrap transition-colors duration-cell-flash ease-cell-flash">' +
+            renderTickerCellContent(item) +
+          '</td>' +
+          '<td data-col="buyPrice" class="py-sm px-md font-mono text-mono-md text-on-surface text-right tabular-nums whitespace-nowrap transition-colors duration-cell-flash ease-cell-flash">' +
+            '<span data-design-text-token="mono-md">' + (item.buyPrice || '—') + '</span>' +
+          '</td>' +
+          '<td data-col="buyLot" class="py-sm px-md font-mono text-mono-md text-on-surface-variant text-right tabular-nums whitespace-nowrap transition-colors duration-cell-flash ease-cell-flash">' +
+            '<span data-design-text-token="mono-md">' + (item.buyLot || '—') + '</span>' +
+          '</td>' +
+          '<td data-col="sellPrice" class="py-sm px-md font-mono text-mono-md text-on-surface text-right tabular-nums whitespace-nowrap transition-colors duration-cell-flash ease-cell-flash">' +
+            '<span data-design-text-token="mono-md">' + (item.sellPrice || '—') + '</span>' +
+          '</td>' +
+          '<td data-col="sellLot" class="py-sm px-md font-mono text-mono-md text-on-surface-variant text-right tabular-nums whitespace-nowrap transition-colors duration-cell-flash ease-cell-flash">' +
+            '<span data-design-text-token="mono-md">' + (item.sellLot || '—') + '</span>' +
+          '</td>' +
+          '<td data-col="accuracy" class="py-sm px-md font-mono text-mono-sm text-on-surface-variant text-right tabular-nums whitespace-nowrap transition-colors duration-cell-flash ease-cell-flash">' +
+            '<span data-design-text-token="mono-sm">' + (item.accuracy || 'BELUM TERUKUR') + '</span>' +
+          '</td>';
+
+        return tr;
+      }
+
+      function flashCell(cell) {
+        if (!cell) return;
+        cell.classList.add('cell-updated');
+        setTimeout(function () {
+          cell.classList.remove('cell-updated');
+        }, 120);
+      }
+
+      function updateCellText(tr, col, newValue) {
+        const td = tr.querySelector('td[data-col="' + col + '"]');
+        if (!td) return;
+        const span = td.querySelector('span[data-design-text-token]');
+        if (span && span.textContent !== newValue) {
+          span.textContent = newValue;
+          flashCell(td);
+        }
+      }
+
+      function applySnapshot(rows) {
+        if (!Array.isArray(rows)) return;
+        const nextMap = new Map();
+
+        rows.forEach(function (item, idx) {
+          const normalized = {
+            rank: item.rank != null ? item.rank : idx + 1,
+            ticker: String(item.ticker || '—').toUpperCase(),
+            trend: item.trend || 'STABIL',
+            buyPrice: item.buyPrice != null && item.buyPrice !== '' ? String(item.buyPrice) : '—',
+            buyLot: item.buyLot != null && item.buyLot !== '' ? String(item.buyLot) : '—',
+            sellPrice: item.sellPrice != null && item.sellPrice !== '' ? String(item.sellPrice) : '—',
+            sellLot: item.sellLot != null && item.sellLot !== '' ? String(item.sellLot) : '—',
+            accuracy: item.accuracy != null && item.accuracy !== '' ? String(item.accuracy) : 'BELUM TERUKUR'
+          };
+          nextMap.set(normalized.ticker, normalized);
+
+          const existing = currentMap.get(normalized.ticker);
+          let tr = tbody.querySelector('tr[data-ticker="' + normalized.ticker + '"]');
+
+          if (!tr) {
+            tr = createRowElement(normalized);
+            tbody.appendChild(tr);
+            flashCell(tr.querySelector('td[data-col="ticker"]'));
+          } else if (existing) {
+            if (existing.rank !== normalized.rank || existing.trend !== normalized.trend) {
+              const tickerTd = tr.querySelector('td[data-col="ticker"]');
+              tickerTd.innerHTML = renderTickerCellContent(normalized);
+              flashCell(tickerTd);
+            }
+            if (existing.buyPrice !== normalized.buyPrice) updateCellText(tr, 'buyPrice', normalized.buyPrice);
+            if (existing.buyLot !== normalized.buyLot) updateCellText(tr, 'buyLot', normalized.buyLot);
+            if (existing.sellPrice !== normalized.sellPrice) updateCellText(tr, 'sellPrice', normalized.sellPrice);
+            if (existing.sellLot !== normalized.sellLot) updateCellText(tr, 'sellLot', normalized.sellLot);
+            if (existing.accuracy !== normalized.accuracy) updateCellText(tr, 'accuracy', normalized.accuracy);
+          }
+
+          // Maintain exact sorted order in DOM
+          const currentAtIdx = tbody.children[idx];
+          if (currentAtIdx !== tr) {
+            tbody.insertBefore(tr, currentAtIdx || null);
+          }
+        });
+
+        // Remove rows no longer present
+        Array.from(tbody.querySelectorAll('tr')).forEach(function (tr) {
+          if (!nextMap.has(tr.dataset.ticker)) {
+            tr.remove();
+          }
+        });
+
+        currentMap = nextMap;
+        ftrCount.textContent = 'KANDIDAT: ' + rows.length;
+      }
+
+      function setStatus(meta) {
+        if (!meta) return;
+        if (meta.status != null) hdrStatus.textContent = String(meta.status).toUpperCase();
+        if (meta.market != null) hdrMarket.textContent = String(meta.market).toUpperCase();
+        if (meta.data != null) hdrData.textContent = String(meta.data).toUpperCase();
+        if (meta.timestamp != null) hdrTimestamp.textContent = String(meta.timestamp).toUpperCase();
+      }
+
+      // Initialize with honest placeholder state
+      applySnapshot(initialCandidates);
+
+      // Optional URL ?state= presets for mechanism documentation
+      const stateParam = new URLSearchParams(window.location.search).get('state');
+      if (stateParam) {
+        const clone = function (arr) { return arr.map(function (r) { return Object.assign({}, r); }); };
+        const highlight = function (ticker, cols) {
+          const tr = tbody.querySelector('tr[data-ticker="' + ticker + '"]');
+          if (!tr) return;
+          cols.forEach(function (c) {
+            const td = tr.querySelector('td[data-col="' + c + '"]');
+            if (td) td.classList.add('cell-updated');
+          });
+        };
+
+        if (stateParam === '1-live') {
+          setStatus({ status: 'RUNNING', market: 'OPEN', data: 'LIVE', timestamp: '09:00:05 WIB' });
+          applySnapshot(clone(initialCandidates).map(function (r) { r.trend = 'STABIL'; return r; }));
+        } else if (stateParam === '2-new') {
+          setStatus({ status: 'RUNNING', market: 'OPEN', data: 'LIVE', timestamp: '09:01:12 WIB' });
+          const rows = clone(initialCandidates).slice(0, 19);
+          rows.unshift({ rank: 1, ticker: 'PANI', trend: 'NEW', buyPrice: '—', buyLot: '—', sellPrice: '—', sellLot: '—', accuracy: 'BELUM TERUKUR' });
+          rows.forEach(function (r, i) { r.rank = i + 1; if (i > 0) r.trend = 'STABIL'; });
+          applySnapshot(rows);
+          highlight('PANI', ['ticker']);
+        } else if (stateParam === '3-up') {
+          setStatus({ status: 'RUNNING', market: 'OPEN', data: 'LIVE', timestamp: '09:02:30 WIB' });
+          const rows = clone(initialCandidates).map(function (r) {
+            r.trend = (r.ticker === 'BMRI' || r.ticker === 'ASII' || r.ticker === 'ADRO') ? 'NAIK' : 'STABIL';
+            return r;
+          });
+          applySnapshot(rows);
+          highlight('BMRI', ['ticker']);
+          highlight('ASII', ['ticker']);
+          highlight('ADRO', ['ticker']);
+        } else if (stateParam === '4-down') {
+          setStatus({ status: 'RUNNING', market: 'OPEN', data: 'LIVE', timestamp: '09:03:45 WIB' });
+          const rows = clone(initialCandidates).map(function (r) {
+            r.trend = (r.ticker === 'TLKM' || r.ticker === 'AMMN' || r.ticker === 'GOTO') ? 'TURUN' : 'STABIL';
+            return r;
+          });
+          applySnapshot(rows);
+          highlight('TLKM', ['ticker']);
+          highlight('AMMN', ['ticker']);
+          highlight('GOTO', ['ticker']);
+        } else if (stateParam === '5-removed') {
+          setStatus({ status: 'RUNNING', market: 'OPEN', data: 'LIVE', timestamp: '09:04:18 WIB' });
+          const rows = clone(initialCandidates).map(function (r) {
+            r.trend = (r.ticker === 'BREN' || r.ticker === 'SMGR') ? 'REMOVED' : 'STABIL';
+            return r;
+          });
+          applySnapshot(rows);
+          highlight('SMGR', ['ticker']);
+          highlight('BREN', ['ticker']);
+        } else if (stateParam === '6-diff') {
+          setStatus({ status: 'RUNNING', market: 'OPEN', data: 'LIVE', timestamp: '09:05:02 WIB' });
+          applySnapshot(clone(initialCandidates));
+          highlight('BBCA', ['buyPrice', 'buyLot']);
+          highlight('BMRI', ['sellPrice', 'sellLot']);
+          highlight('TLKM', ['accuracy']);
+          highlight('ASII', ['buyPrice', 'sellPrice']);
+        } else if (stateParam === '7-closed') {
+          setStatus({ status: 'STANDBY', market: 'CLOSED', data: 'DELAYED', timestamp: '16:15:00 WIB' });
+          applySnapshot(clone(initialCandidates).map(function (r) { r.trend = 'STABIL'; return r; }));
+        }
+      }
+
+      // Public integration API for local OpenCode web app
+      window.SahamIntelligence = {
+        setStatus: setStatus,
+        applySnapshot: applySnapshot,
+        update: function (payload) {
+          if (!payload) return;
+          if (payload.meta) setStatus(payload.meta);
+          if (payload.candidates) applySnapshot(payload.candidates);
+        }
+      };
+    })();
+  </script>
+
+
+</body></html>

@@ -1,0 +1,6 @@
+{
+  "name": "SAHAM INTELLIGENCE",
+  "description": "High-density terminal ranking interface for Indonesian equity candidates with live snapshot diffing, trend states, and honest unmeasured data placeholders.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
