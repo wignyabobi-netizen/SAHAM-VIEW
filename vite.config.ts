@@ -2,10 +2,31 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import type { ProxyOptions } from 'vite';
+import { defineConfig } from 'vite';
+
+function createBackendProxy(target: string): Record<string, ProxyOptions> {
+  const buildEntry = (): ProxyOptions => ({
+    target,
+    changeOrigin: true,
+    configure: (proxy) => {
+      proxy.on('error', (_err, _req, res) => {
+        if (res && 'writeHead' in res && !res.headersSent) {
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'BACKEND_OFFLINE' }));
+        }
+      });
+    },
+  });
+
+  return {
+    '/api': buildEntry(),
+    '/health': buildEntry(),
+  };
+}
 
 export default defineConfig(() => {
-  const proxyTarget = process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:31419';
+  const proxyTarget = process.env.VITE_API_PROXY_TARGET?.trim();
 
   return {
     plugins: [
@@ -25,7 +46,7 @@ export default defineConfig(() => {
           const srcAssets = path.resolve(__dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+            fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
           }
         },
       },
@@ -47,16 +68,7 @@ export default defineConfig(() => {
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
-      proxy: {
-        '/api': {
-          target: proxyTarget,
-          changeOrigin: true,
-        },
-        '/health': {
-          target: proxyTarget,
-          changeOrigin: true,
-        },
-      },
+      ...(proxyTarget ? { proxy: createBackendProxy(proxyTarget) } : {}),
     },
   };
 });
