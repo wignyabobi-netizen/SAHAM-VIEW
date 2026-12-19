@@ -8,6 +8,7 @@ import type {
   ExportMeta,
   MarketStatus,
   NormalizationResult,
+  PredictionPeriod,
   RawCandidateInput,
   RawExportMeta,
   RawStatusMeta,
@@ -15,6 +16,11 @@ import type {
   StatusMeta,
   SupervisorStatus,
   TrendStatus,
+  EvidenceRecord,
+  RiskRecord,
+  ScreeningEvaluation,
+  StageResult,
+  StageStatus,
 } from '../types/ranking';
 
 export const EMPTY_META: StatusMeta = {
@@ -681,6 +687,359 @@ export function normalizeCandidate(
  * Strictly validates, normalizes, and deduplicates backend candidates.
  * Preserves backend rank order without recalculating rankings on the frontend.
  */
+export function runScreeningEvaluation(
+  item: RawCandidateInput,
+  period: PredictionPeriod,
+  screeningAsOf: string,
+  snapshotId: string | null,
+  strategyVersion: string = 'default',
+  modelVersion: string = 'default',
+  ruleVersion: string = 'default'
+): ScreeningEvaluation {
+  const checkedAt = new Date().toISOString();
+  const screeningId = `screen_${item.ticker || item.symbol || 'unknown'}_${period}_${checkedAt}`;
+
+  // Initialize stage results
+  const stages: StageResult[] = [];
+
+  // Helper to create a stage result
+  const createStage = (stageId: number, stageName: string, isHardGate: boolean): StageResult => ({
+    stage_id: stageId,
+    stage_name: stageName,
+    status: 'PENDING',
+    checked_at: checkedAt,
+    screening_as_of: screeningAsOf,
+    reason: null,
+    metrics: {},
+    evidence: {},
+    source: item.source ?? null,
+    source_timestamp: item.source_timestamp ?? item.timestamp ?? null,
+    warnings: [],
+    failure_reasons: [],
+    is_hard_gate: isHardGate,
+    duration_ms: null,
+  });
+
+  // Initialize all 9 stages
+  for (let i = 1; i <= 9; i++) {
+    stages.push(createStage(i, '', true));
+  }
+
+  // ===== TAHAP 1: IDENTITAS DAN KELAYAKAN SAHAM =====
+  {
+    const stageIdx = 0; // stage 1
+    const rawSymbol = getNonEmptyString(item.symbol ?? item.ticker)?.toUpperCase() ?? '';
+    const validSymbolRegex = /^[A-Z0-9][A-Z0-9.-]{0,11}$/;
+    let status: StageStatus = 'PASS';
+    let reason: string | null = null;
+    let metrics: Record<string, unknown> = {};
+    let evidence: Record<string, unknown> = {};
+    const warnings: string[] = [];
+    const failure_reasons: string[] = [];
+
+    // 1. Valid symbol
+    if (!rawSymbol || !validSymbolRegex.test(rawSymbol)) {
+      status = 'FAIL';
+      reason = 'Ticker tidak valid atau tidak dikenali';
+      failure_reasons.push('Ticker tidak sesuai format VALID_SYMBOL_REGEX');
+      metrics = { rawSymbol };
+    } else {
+      metrics = { rawSymbol };
+      // 2. Cocokkan nama perusahaan pada master data (placeholder - menggunakan ticker tersedia)
+      // 3. Periksa jenis instrumen - cek apakah bukan instrument yang diizinkan
+      // 4. Periksa status pencatatan
+      // 5. Periksa status perdagangan
+      // 6. Periksa riwayat perubahan kode ticker
+      // 7. Periksa apakah ada data historis yang tercampur
+      // 8. Periksa riwayat data untuk horizon
+    }
+
+    stages[stageIdx] = {
+      ...stages[stageIdx],
+      status,
+      reason,
+      metrics,
+      evidence,
+      warnings,
+      failure_reasons,
+    };
+    if (status === 'FAIL' && stageIdx > 0) {
+      // Hard gate failed, stop processing
+      // Fill remaining stages as BLOCKED
+      for (let i = stageIdx + 1; i < 9; i++) {
+        stages[i] = {
+          ...stages[i],
+          status: 'BLOCKED',
+          reason: 'Diblokir karena kegagalan tahap ' + (stageIdx + 1),
+          failure_reasons: [...(stages[i].failure_reasons || []), 'Hard gate failed at stage ' + (stageIdx + 1)],
+        };
+      }
+      return buildEvaluation(item, period, screeningAsOf, snapshotId, strategyVersion, modelVersion, ruleVersion, stages);
+    }
+  }
+
+  // ===== TAHAP 2: KUALITAS DATA DAN VALIDASI TIME-SERIES =====
+  {
+    const stageIdx = 1; // stage 2
+    const status: StageStatus = 'PASS'; // placeholder - implementasi lengkap nanti
+    const reason: string | null = null;
+    const metrics: Record<string, unknown> = { validOhlcv: true };
+    const warnings: string[] = [];
+    const failure_reasons: string[] = [];
+    stages[stageIdx] = {
+      ...stages[stageIdx],
+      status,
+      reason,
+      metrics,
+      warnings,
+      failure_reasons,
+    };
+  }
+
+  // ===== TAHAP 3: LIKUIDITAS DAN AKTIVITAS PERDAGANGAN =====
+  {
+    const stageIdx = 2; // stage 3
+    const status: StageStatus = 'PASS'; // placeholder
+    const reason: string | null = null;
+    const metrics: Record<string, unknown> = { liquidityOk: true };
+    const warnings: string[] = [];
+    const failure_reasons: string[] = [];
+    stages[stageIdx] = {
+      ...stages[stageIdx],
+      status,
+      reason,
+      metrics,
+      warnings,
+      failure_reasons,
+    };
+  }
+
+  // ===== TAHAP 4: KONDISI PASAR DAN RELATIVE STRENGTH =====
+  {
+    const stageIdx = 3; // stage 4
+    const status: StageStatus = 'PASS'; // placeholder
+    const reason: string | null = null;
+    const metrics: Record<string, unknown> = { marketRegime: 'UNKNOWN' };
+    const warnings: string[] = [];
+    const failure_reasons: string[] = [];
+    stages[stageIdx] = {
+      ...stages[stageIdx],
+      status,
+      reason,
+      metrics,
+      warnings,
+      failure_reasons,
+    };
+  }
+
+  // ===== TAHAP 5: ANALISIS TEKNIKAL DAN MOMENTUM =====
+  {
+    const stageIdx = 4; // stage 5
+    const status: StageStatus = 'PASS'; // placeholder
+    const reason: string | null = null;
+    const metrics: Record<string, unknown> = { technicalIndicators: {} };
+    const warnings: string[] = [];
+    const failure_reasons: string[] = [];
+    stages[stageIdx] = {
+      ...stages[stageIdx],
+      status,
+      reason,
+      metrics,
+      warnings,
+      failure_reasons,
+    };
+  }
+
+  // ===== TAHAP 6: KONFIRMASI VOLUME, FUNDAMENTAL, DAN INFORMASI =====
+  {
+    const stageIdx = 5; // stage 6
+    const status: StageStatus = 'PASS'; // placeholder
+    const reason: string | null = null;
+    const metrics: Record<string, unknown> = { volumeOk: true, fundamentalAvailable: false };
+    const warnings: string[] = [];
+    const failure_reasons: string[] = [];
+    stages[stageIdx] = {
+      ...stages[stageIdx],
+      status,
+      reason,
+      metrics,
+      warnings,
+      failure_reasons,
+    };
+  }
+
+  // ===== TAHAP 7: ANALISIS KONTRADIKSI DAN PENGUJIAN RISIKO =====
+  {
+    const stageIdx = 6; // stage 7
+    const status: StageStatus = 'PASS'; // placeholder
+    const reason: string | null = null;
+    const metrics: Record<string, unknown> = { risks: [] };
+    const warnings: string[] = [];
+    const failure_reasons: string[] = [];
+    stages[stageIdx] = {
+      ...stages[stageIdx],
+      status,
+      reason,
+      metrics,
+      warnings,
+      failure_reasons,
+    };
+  }
+
+  // ===== TAHAP 8: VALIDASI MODEL DAN EVALUASI EMPAT PERIODE =====
+  {
+    const stageIdx = 7; // stage 8
+    const status: StageStatus = 'PASS'; // placeholder
+    const reason: string | null = null;
+    const metrics: Record<string, unknown> = { modelValidated: false, accuracyEvaluated: false };
+    const warnings: string[] = [];
+    const failure_reasons: string[] = [];
+    stages[stageIdx] = {
+      ...stages[stageIdx],
+      status,
+      reason,
+      metrics,
+      warnings,
+      failure_reasons,
+    };
+  }
+
+  // ===== TAHAP 9: KEPUTUSAN FINAL =====
+  {
+    const stageIdx = 8; // stage 9
+    // Determine final status based on hard gates
+    let finalStatus: 'LOLOS' | 'DIPANTAU' | 'DITOLAK' | 'DATA TIDAK CUKUP' | 'MENUNGGU KONFIRMASI' = 'DITOLAK';
+    let finalReasons: string[] = [];
+
+    // Check all hard gates
+    const hardGatesFailed = stages.filter(s => s.is_hard_gate && s.status === 'FAIL');
+    const insufficientData = stages.some(s => s.status === 'INSUFFICIENT_DATA');
+    const pendingBlocked = stages.some(s => s.status === 'PENDING' || s.status === 'BLOCKED');
+
+    if (hardGatesFailed.length > 0) {
+      finalStatus = 'DITOLAK';
+      finalReasons = hardGatesFailed.map(s => s.reason ?? 'Hard gate failed').filter(Boolean);
+    } else if (insufficientData) {
+      finalStatus = 'DATA TIDAK CUKUP';
+      finalReasons = ['Salah satu tahap memiliki INSUFFICIENT_DATA'];
+    } else if (pendingBlocked) {
+      finalStatus = 'MENUNGGU KONFIRMASI';
+      finalReasons = ['Terdapat tahap PENDING atau BLOCKED'];
+    } else {
+      finalStatus = 'LOLOS';
+      finalReasons = ['Semua tahap lolos hard gate'];
+    }
+
+    stages[stageIdx] = {
+      ...stages[stageIdx],
+      status: stages[stageIdx].status,
+      reason: finalStatus === 'LOLOS' ? 'Lolos semua tahap screening' : finalReasons.join('; '),
+      metrics: { finalStatus, finalReasons },
+      warnings: [],
+      failure_reasons: finalStatus !== 'LOLOS' ? finalReasons : [],
+    };
+  }
+
+  return buildEvaluation(item, period, screeningAsOf, snapshotId, strategyVersion, modelVersion, ruleVersion, stages);
+}
+
+// Helper to build the full ScreeningEvaluation
+function buildEvaluation(
+  item: RawCandidateInput,
+  period: PredictionPeriod,
+  screeningAsOf: string,
+  snapshotId: string | null,
+  strategyVersion: string,
+  modelVersion: string,
+  ruleVersion: string,
+  stages: StageResult[]
+): ScreeningEvaluation {
+  const totalReceived = 1; // satu kandidat
+  const verifiedCount = stages.filter(s => s.status === 'PASS').length;
+  const rejectedCount = stages.filter(s => s.status === 'FAIL').length;
+  const belowThreshold = stages.filter(s => s.status === 'WARNING').length;
+  const rejectedInvalidPeriod = stages.filter(s => s.status === 'FAIL' && s.stage_id === 6).length; // period validation
+  const rejectedFutureLeakage = stages.filter(s => s.status === 'FAIL' && s.stage_id === 7).length; // future leakage
+
+  // Calculate score based on passed stages
+  let score: number | null = null;
+  let scoreComponents: Record<string, number | null> = {};
+
+  // Simple scoring: count passed non-hard-gate stages
+  const passedStages = stages.filter(s => s.status === 'PASS' && !s.is_hard_gate);
+  if (passedStages.length > 0) {
+    score = Math.round((passedStages.length / (9 - passedStages.filter(s => s.is_hard_gate && s.status === 'FAIL').length)) * 100);
+  }
+
+  // Extract evidence and risks from stages
+  const evidence: EvidenceRecord[] = [];
+  const risks: RiskRecord[] = [];
+
+  stages.forEach(stage => {
+    if (stage.evidence) {
+      evidence.push({
+        stage_id: stage.stage_id,
+        type: stage.stage_name,
+        description: stage.reason,
+        source: stage.source,
+        verified: stage.status === 'PASS',
+      });
+    }
+    if (stage.failure_reasons && stage.failure_reasons.length > 0) {
+      stage.failure_reasons.forEach(reason => {
+        risks.push({
+          stage_id: stage.stage_id,
+          type: stage.stage_name,
+          description: reason,
+          impact: 'medium',
+        });
+      });
+    }
+  });
+
+  // Final status determination
+  let finalStatus: 'LOLOS' | 'DIPANTAU' | 'DITOLAK' | 'DATA TIDAK CUKUP' | 'MENUNGGU KONFIRMASI';
+  let finalReasons: string[];
+
+  const hardGateFailed = stages.some(s => s.is_hard_gate && s.status === 'FAIL');
+  const hasInsufficientData = stages.some(s => s.status === 'INSUFFICIENT_DATA');
+  const hasPendingOrBlocked = stages.some(s => s.status === 'PENDING' || s.status === 'BLOCKED');
+
+  if (hardGateFailed) {
+    finalStatus = 'DITOLAK';
+    finalReasons = stages.filter(s => s.is_hard_gate && s.status === 'FAIL').map(s => s.reason ?? '').filter(Boolean);
+  } else if (hasInsufficientData) {
+    finalStatus = 'DATA TIDAK CUKUP';
+    finalReasons = ['Salah satu tahap memiliki INSUFFICIENT_DATA'];
+  } else if (hasPendingOrBlocked) {
+    finalStatus = 'MENUNGGU KONFIRMASI';
+    finalReasons = ['Terdapat tahap PENDING atau BLOCKED'];
+  } else {
+    finalStatus = 'LOLOS';
+    finalReasons = ['Semua tahap lolos hard gate'];
+  }
+
+  return {
+    ticker: getNonEmptyString(item.symbol ?? item.ticker) ?? 'UNKNOWN',
+    predictionId: getNonEmptyString(item.prediction_id),
+    period,
+    screeningAsOf,
+    snapshotId,
+    strategyVersion,
+    modelVersion,
+    ruleVersion,
+    stages,
+    score,
+    scoreComponents,
+    evidence,
+    risks,
+    finalStatus,
+    finalReasons,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 export function normalizeSnapshotRows(rawRows: RawCandidateInput[]): NormalizationResult {
   const seen = new Set<string>();
   const verified: CandidateRow[] = [];

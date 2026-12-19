@@ -286,6 +286,73 @@ export interface StatusMeta {
   revision: number | null;
 }
 
+export type StageStatus = 'PASS' | 'FAIL' | 'WARNING' | 'INSUFFICIENT_DATA' | 'PENDING' | 'BLOCKED' | 'NOT_RUN';
+
+export interface StageResult {
+  stage_id: number;
+  stage_name: string;
+  status: StageStatus;
+  checked_at: string;
+  screening_as_of: string;
+  reason: string | null;
+  metrics: Record<string, unknown> | null;
+  evidence: Record<string, unknown> | null;
+  source: string | null;
+  source_timestamp: string | null;
+  warnings: string[];
+  failure_reasons: string[];
+  is_hard_gate: boolean;
+  duration_ms: number | null;
+}
+
+export interface ScreeningEvaluation {
+  ticker: string;
+  predictionId: string | null;
+  period: PredictionPeriod;
+
+  screeningAsOf: string;
+  snapshotId: string | null;
+
+  strategyVersion: string;
+  modelVersion: string;
+  ruleVersion: string;
+
+  stages: StageResult[];
+
+  score: number | null;
+  scoreComponents: Record<string, number | null>;
+
+  evidence: EvidenceRecord[];
+  risks: RiskRecord[];
+
+  finalStatus:
+    | 'LOLOS'
+    | 'DIPANTAU'
+    | 'DITOLAK'
+    | 'DATA TIDAK CUKUP'
+    | 'MENUNGGU KONFIRMASI';
+
+  finalReasons: string[];
+
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EvidenceRecord {
+  stage_id: number;
+  type: string;
+  description: string | null;
+  source: string | null;
+  verified: boolean;
+}
+
+export interface RiskRecord {
+  stage_id: number;
+  type: string;
+  description: string | null;
+  impact: 'low' | 'medium' | 'high';
+}
+
 export type CandidateColumnKey =
   | 'ticker'
   | 'buyPrice'

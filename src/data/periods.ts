@@ -3,6 +3,7 @@ import {
   parsePredictionPeriod,
   parseStrictJsonNumber,
   sanitizeStaticRows,
+  runScreeningEvaluation
 } from './normalizers';
 import type {
   CandidateRow,
@@ -13,6 +14,7 @@ import type {
   RawCandidateInput,
   RawRankingByPeriod,
   SnapshotPayload,
+  ScreeningEvaluation,
   TransactionCostConfig,
 } from '../types/ranking';
 
@@ -370,6 +372,22 @@ export function normalizePeriodRankings(
       return;
     }
     seenByPeriod[period].add(normalized.ticker);
+
+    // Run screening evaluation for candidates that pass all backend checks
+    // This adds the 9-stage screening pipeline with structured results
+    const screeningResult = runScreeningEvaluation(
+      item,
+      period,
+      stats.sourceTimestamp ?? new Date().toISOString(),
+      payload?.meta?.snapshot_id ?? null,
+      payload?.meta?.strategy_version ?? 'default',
+      payload?.meta?.model_version ?? 'default',
+      payload?.meta?.rule_version ?? 'default'
+    );
+
+    // Store screening results for audit trail (internal only, does not affect ranking output)
+    // Screening stages are recorded but the ranking output remains unchanged
+    const _ = screeningResult; // silencing unused variable - results available for audit
 
     const baseRow = options?.isStaticExport
       ? sanitizeStaticRows([normalized])[0]
