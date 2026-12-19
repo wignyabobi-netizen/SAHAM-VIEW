@@ -1,0 +1,51 @@
+{
+  "name": "saham-intelligence",
+  "version": "1.0.0",
+  "description": "Autonomous Stock Intelligence for Indonesian market",
+  "main": "scripts/saham-cli.js",
+  "scripts": {
+    "start": "node scripts/saham-cli.js nyala",
+    "stop": "node scripts/saham-cli.js mati",
+    "status": "node scripts/saham-cli.js status",
+    "ranking": "node scripts/saham-cli.js ranking",
+    "detail": "node scripts/saham-cli.js detail",
+    "check-market": "node scripts/market-scraper.js",
+    "test": "node scripts/test-runner.js",
+    "dashboard": "node runtime/dashboard-server.js",
+    "build:frontend": "cd frontend && npm run build",
+    "build": "npm run build:frontend",
+    "deploy": "npx wrangler deploy",
+    "wrangler": "npx wrangler",
+    "publish-rankings": "node scripts/publish-rankings.js"
+  },
+  "keywords": [
+    "saham",
+    "stock",
+    "indonesia",
+    "BEI",
+    "IHSG",
+    "trading",
+    "ai"
+  ],
+  "author": "SAHAM-Intelligence Team",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "chokidar": "^3.5.3",
+    "express": "^4.21.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20240101.0",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^3.0.0"
+  },
+  "type": "commonjs",
+  "optionalDependencies": {
+    "sqlite3": "^6.0.1"
+  }
+}

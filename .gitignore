@@ -1,0 +1,52 @@
+# Dependencies
+node_modules/
+frontend/node_modules/
+
+# Build outputs
+dist/
+frontend/dist/
+
+# Environment files (never commit secrets)
+.env
+.env.local
+.env.*.local
+*.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+
+# Vercel build cache
+.vercel/
+
+# Temporary files
+*.tmp
+*.temp
+
+# Cloudflare wrangler cache
+.wrangler/tmp/
+
+# Database backups (sensitive)
+backup/
+data/*.db
+!data/schema.sql
+
+# Test fixtures (sensitive data)
+tests/fixtures/
+
+# Embedded git repos
+**/frontend/.git/
+
+# Lock files (optional, uncomment if needed)
+package-lock.json
+frontend/package-lock.json

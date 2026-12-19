@@ -1,0 +1,29 @@
+#!/bin/sh
+cd "$(dirname "$0")/.."
+DB_PATH="./data/saham_intelligence.db"
+
+# Header
+printf "\nSAHAM  | HARGA BELI   | LOT BELI | HARGA JUAL   | LOT JUAL | AKURAT\n"
+printf '--------------------------------------------------------------\n'
+
+# Get rankings
+OUTPUT=$(sqlite3 "$DB_PATH" "SELECT symbol, buy_price, sell_price, lot_buy, lot_sell, accuracy FROM rankings WHERE status = 'ACTIVE' ORDER BY rank ASC LIMIT 20" 2>/dev/null)
+
+if [ -z "$OUTPUT" ]; then
+    printf "BELUM ADA KANDIDAT YANG MEMENUHI KRITERIA.\n\n"
+    exit 0
+fi
+
+# Format output
+echo "$OUTPUT" | while IFS='|' read -r sym buy sell lotBuy lotSell accuracy; do
+    # Format prices with thousands separator (simple right-align)
+    printf "%-6s | %12s | %8s | %12s | %8s | %s\n" \
+        "$sym" \
+        "$(printf '%s' "$buy" | sed 's/^\([0-9]*\)\([0-9]\{3\}\)/\1,\2/;s/,/\./g; s/^\([0-9]*\)\([0-9]\{3\}\)/\1,\2/g')" \
+        "$lotBuy" \
+        "$(printf '%s' "$sell" | sed 's/^\([0-9]*\)\([0-9]\{3\}\)/\1,\2/;s/,/\./g; s/^\([0-9]*\)\([0-9]\{3\}\)/\1,\2/g')" \
+        "$lotSell" \
+        "$accuracy"
+done
+
+printf "\n"

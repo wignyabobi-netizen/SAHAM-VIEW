@@ -1,0 +1,12 @@
+# Cloudflare Workers
+worker/index.ts text eol=lf
+tsconfig.worker.json text eol=lf
+wrangler.jsonc text eol=lf
+wrangler.toml text eol=lf
+
+# Build output
+dist/ binary
+dist/**/* binary
+
+# Node modules
+node_modules/ binary
