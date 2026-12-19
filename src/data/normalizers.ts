@@ -1,106 +1,278 @@
 import type {
+  AccuracyEvidence,
   CandidateColumnKey,
   CandidateRow,
+  CanonicalDataStatus,
   CellChangeMap,
   ChangeDirection,
-  HighlightMap,
+  MarketStatus,
+  NormalizationResult,
   RawCandidateInput,
-  RawStatusInput,
+  RawStatusMeta,
   RowChangeMap,
   StatusMeta,
+  SupervisorStatus,
   TrendStatus,
 } from '../types/ranking';
 
 export const EMPTY_META: StatusMeta = {
-  status: 'STOPPED',
-  market: '—',
-  data: '—',
-  timestamp: '—',
-  activeCandidates: 0,
+  supervisorStatus: 'UNKNOWN',
+  streamConnectionStatus: 'DISCONNECTED',
+  marketStatus: 'UNKNOWN',
+  dataStatus: 'UNAVAILABLE',
+  rankingUpdatedAt: '—',
+  sourceTimestamp: '—',
+  backendActiveCandidates: null,
   dataSourceStatus: null,
+  lastError: null,
+  endpointStatus: {
+    ranking: 'IDLE',
+    system: 'IDLE',
+    market: 'IDLE',
+    health: 'IDLE',
+  },
+  revision: null,
 };
+
+const ID_NUMBER_INT = new Intl.NumberFormat('id-ID', {
+  maximumFractionDigits: 0,
+});
+
+const ID_NUMBER_PRICE = new Intl.NumberFormat('id-ID', {
+  maximumFractionDigits: 2,
+});
+
+const ID_NUMBER_PCT = new Intl.NumberFormat('id-ID', {
+  maximumFractionDigits: 1,
+});
+
+const VALID_SYMBOL_REGEX = /^[A-Z0-9][A-Z0-9.-]{0,11}$/;
+
+const EXPLICIT_VERIFIED_STATUSES = new Set([
+  'VERIFIED',
+  'TERVERIFIKASI',
+  'PASSED_VERIFICATION',
+  'VERIFICATION_PASSED',
+]);
+
+const ALLOWED_DATA_STATUSES = new Set<CanonicalDataStatus>([
+  'LIVE_VERIFIED',
+  'DELAYED',
+  'END_OF_DAY',
+  'HISTORICAL',
+]);
+
+const REJECTED_DATA_STATUSES = new Set<CanonicalDataStatus>([
+  'STALE',
+  'INVALID',
+  'UNAVAILABLE',
+  'UNKNOWN',
+]);
+
+const VALID_EVALUATION_STATUSES = new Set([
+  'VALID',
+  'VERIFIED',
+  'EVALUATED',
+  'OUT_OF_SAMPLE_VALID',
+  'PASSED',
+]);
 
 function isBlank(value: unknown): boolean {
   if (value === null || value === undefined) return true;
   if (typeof value === 'number' && !Number.isFinite(value)) return true;
-  const str = String(value).trim();
-  if (str === '') return true;
-  const lower = str.toLowerCase();
-  return lower === 'null' || lower === 'undefined' || lower === 'nan' || lower === 'infinity';
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return true;
+    const lower = trimmed.toLowerCase();
+    return lower === 'null' || lower === 'undefined' || lower === 'nan' || lower === 'infinity' || lower === '-infinity';
+  }
+  return false;
 }
 
-function formatNumberId(value: number, maxFractionDigits = 2): string {
-  return new Intl.NumberFormat('id-ID', {
-    maximumFractionDigits: maxFractionDigits,
-  }).format(value);
+function getNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'null' || lower === 'undefined' || lower === 'nan' || lower === 'infinity') {
+    return null;
+  }
+  return trimmed;
 }
 
-function formatPriceCell(value: unknown): string {
-  if (isBlank(value)) return '—';
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value) || value <= 0) return '—';
-    return formatNumberId(value, 2);
+function isValidTimestamp(value: unknown): string | null {
+  const str = getNonEmptyString(value);
+  if (!str || str === '—' || str === '-') return null;
+  const parsed = Date.parse(str);
+  if (Number.isFinite(parsed)) {
+    return str;
   }
-  const str = String(value).trim();
-  if (str === '-' || str === '—') return '—';
-  const maybeNum = Number(str.replace(/,/g, ''));
-  if (Number.isFinite(maybeNum) && str.match(/^-?\d+(\.\d+)?$/)) {
-    return maybeNum > 0 ? formatNumberId(maybeNum, 2) : '—';
-  }
-  return str;
+  return null;
 }
 
-function formatLotCell(value: unknown): string {
-  if (isBlank(value)) return '—';
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value) || value < 0) return '—';
-    return formatNumberId(Math.trunc(value), 0);
-  }
-  const str = String(value).trim();
-  if (str === '-' || str === '—') return '—';
-  const maybeNum = Number(str.replace(/,/g, ''));
-  if (Number.isFinite(maybeNum) && str.match(/^-?\d+(\.\d+)?$/)) {
-    return maybeNum >= 0 ? formatNumberId(Math.trunc(maybeNum), 0) : '—';
-  }
-  return str;
+/**
+ * Accepts only strict JSON numbers. Rejects formatted or ambiguous numeric strings
+ * (such as "9.800" or "9,800") to prevent misinterpreting thousands/decimal separators.
+ */
+export function parseStrictJsonNumber(value: unknown): number | null {
+  if (typeof value !== 'number') return null;
+  if (!Number.isFinite(value)) return null;
+  return value;
 }
 
-function formatAccuracyCell(
-  value: unknown,
-  sampleSize?: number | null,
-  hasSampleField = false,
-  horizon?: string | null
-): string {
-  // Never display accuracy when sample size is explicitly zero, negative, or missing on a backend payload
-  if (sampleSize !== undefined && sampleSize !== null && (!Number.isFinite(sampleSize) || sampleSize <= 0)) {
-    return 'BELUM TERUKUR';
-  }
-  if (hasSampleField && (sampleSize === null || sampleSize === undefined)) {
-    return 'BELUM TERUKUR';
-  }
-  if (isBlank(value)) return 'BELUM TERUKUR';
+export function formatPriceId(value: unknown): string {
+  const num = parseStrictJsonNumber(value);
+  if (num === null || num <= 0) return '—';
+  return ID_NUMBER_PRICE.format(num);
+}
 
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value) || value < 0) return 'BELUM TERUKUR';
-    const pct = value > 0 && value <= 1 ? value * 100 : value;
-    if (pct > 100) return 'BELUM TERUKUR';
-    // Refuse unverified 100% claim without both positive sample size and horizon
-    if (pct >= 100 && (!sampleSize || sampleSize <= 0 || isBlank(horizon))) {
-      return 'BELUM TERUKUR';
-    }
-    const formatted = `${pct.toFixed(1).replace(/\.0$/, '')}%`;
-    return sampleSize && sampleSize > 0 ? `${formatted} (n=${sampleSize})` : formatted;
+export function formatLotId(value: unknown): string {
+  const num = parseStrictJsonNumber(value);
+  if (num === null || num < 0 || !Number.isInteger(num)) return '—';
+  return ID_NUMBER_INT.format(num);
+}
+
+export function formatPercentageId(value: number): string {
+  return `${ID_NUMBER_PCT.format(value)}%`;
+}
+
+export function parseDataStatus(value: unknown): CanonicalDataStatus {
+  const raw = getNonEmptyString(value);
+  if (!raw) return 'UNKNOWN';
+  const upper = raw.toUpperCase().replace(/\s+/g, '_');
+  if (upper === 'LIVE_VERIFIED') return 'LIVE_VERIFIED';
+  if (upper === 'DELAYED') return 'DELAYED';
+  if (upper === 'END_OF_DAY' || upper === 'EOD') return 'END_OF_DAY';
+  if (upper === 'HISTORICAL') return 'HISTORICAL';
+  if (upper === 'STALE' || upper === 'EXPIRED') return 'STALE';
+  if (upper === 'INVALID') return 'INVALID';
+  if (upper === 'UNAVAILABLE') return 'UNAVAILABLE';
+  return 'UNKNOWN';
+}
+
+export function parseSupervisorStatus(value: unknown): SupervisorStatus {
+  const raw = getNonEmptyString(value);
+  if (!raw) return 'UNKNOWN';
+  const upper = raw.toUpperCase();
+  if (upper === 'RUNNING' || upper === 'ONLINE') return 'RUNNING';
+  if (upper === 'STOPPED' || upper === 'OFFLINE') return 'STOPPED';
+  if (upper === 'STANDBY') return 'STANDBY';
+  if (upper === 'PAUSED') return 'PAUSED';
+  return 'UNKNOWN';
+}
+
+export function parseMarketStatus(value: unknown): MarketStatus {
+  const raw = getNonEmptyString(value);
+  if (!raw) return 'UNKNOWN';
+  const upper = raw.toUpperCase().replace(/\s+/g, '_');
+  if (upper === 'OPEN') return 'OPEN';
+  if (upper === 'CLOSED') return 'CLOSED';
+  if (upper === 'PRE_OPEN') return 'PRE_OPEN';
+  if (upper === 'PRE_CLOSE') return 'PRE_CLOSE';
+  if (upper === 'SUSPENDED') return 'SUSPENDED';
+  return 'UNKNOWN';
+}
+
+export function extractAccuracyEvidence(item: RawCandidateInput): AccuracyEvidence {
+  const sampleSize =
+    typeof item.accuracy_sample_size === 'number' &&
+    Number.isInteger(item.accuracy_sample_size) &&
+    item.accuracy_sample_size >= 0
+      ? item.accuracy_sample_size
+      : null;
+
+  const successfulCount =
+    typeof item.successful_sample_count === 'number' &&
+    Number.isInteger(item.successful_sample_count) &&
+    item.successful_sample_count >= 0
+      ? item.successful_sample_count
+      : null;
+
+  const failedCount =
+    typeof item.failed_sample_count === 'number' &&
+    Number.isInteger(item.failed_sample_count) &&
+    item.failed_sample_count >= 0
+      ? item.failed_sample_count
+      : null;
+
+  const leakageFree =
+    typeof item.leakage_free === 'boolean'
+      ? item.leakage_free
+      : typeof item.no_lookahead_bias === 'boolean'
+        ? item.no_lookahead_bias
+        : null;
+
+  const horizonReached =
+    typeof item.horizon_reached === 'boolean' ? item.horizon_reached : null;
+
+  return {
+    accuracyValidationId: getNonEmptyString(item.accuracy_validation_id),
+    accuracyMethod: getNonEmptyString(item.accuracy_method),
+    accuracyEvaluatedAt: isValidTimestamp(item.accuracy_evaluated_at),
+    accuracyHorizon: getNonEmptyString(item.accuracy_horizon),
+    accuracySampleSize: sampleSize,
+    successfulSampleCount: successfulCount,
+    failedSampleCount: failedCount,
+    datasetReference: getNonEmptyString(item.dataset_reference),
+    strategyVersion: getNonEmptyString(item.strategy_version),
+    evaluationStatus: getNonEmptyString(item.evaluation_status)?.toUpperCase() ?? null,
+    horizonReached,
+    leakageFree,
+  };
+}
+
+/**
+ * Formats accuracy ONLY when full historical evaluation evidence is present and internally
+ * consistent. Otherwise strictly returns "BELUM TERUKUR".
+ */
+export function formatAccuracyCell(
+  rawAccuracy: unknown,
+  evidence: AccuracyEvidence
+): { display: string; measured: boolean } {
+  const unmeasured = { display: 'BELUM TERUKUR', measured: false };
+
+  // Accuracy must be a strict JSON number in [0, 1] or [0, 100]
+  const rawNum = parseStrictJsonNumber(rawAccuracy);
+  if (rawNum === null || rawNum < 0) return unmeasured;
+
+  // All 10 evidence requirements must pass strictly
+  if (!evidence.evaluationStatus || !VALID_EVALUATION_STATUSES.has(evidence.evaluationStatus)) {
+    return unmeasured;
+  }
+  if (!evidence.accuracyMethod) return unmeasured;
+  if (!evidence.accuracyValidationId) return unmeasured;
+  if (!evidence.accuracyHorizon) return unmeasured;
+  if (!evidence.datasetReference) return unmeasured;
+  if (!evidence.accuracyEvaluatedAt) return unmeasured;
+  if (evidence.leakageFree !== true) return unmeasured;
+  if (evidence.horizonReached !== true) return unmeasured;
+
+  const total = evidence.accuracySampleSize;
+  const success = evidence.successfulSampleCount;
+  const failed = evidence.failedSampleCount;
+
+  if (total === null || total <= 0 || success === null || failed === null) {
+    return unmeasured;
+  }
+  if (success + failed !== total) {
+    return unmeasured;
   }
 
-  const str = String(value).trim();
-  if (str === '—' || str === '-' || str.toUpperCase() === 'BELUM TERUKUR') {
-    return 'BELUM TERUKUR';
+  // Normalize ratio (0..1) vs percentage (0..100) and confirm consistency with actual outcomes
+  const pct = rawNum <= 1 ? rawNum * 100 : rawNum;
+  if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+    return unmeasured;
   }
-  // Refuse string "100%" claim lacking sample size & horizon metadata
-  if (/^100(\.0+)?\s*%$/.test(str) && (!sampleSize || sampleSize <= 0 || isBlank(horizon))) {
-    return 'BELUM TERUKUR';
+
+  const expectedPct = (success / total) * 100;
+  if (Math.abs(pct - expectedPct) > 0.5) {
+    return unmeasured;
   }
-  return str.toUpperCase();
+
+  return {
+    display: `${formatPercentageId(expectedPct)} (n=${ID_NUMBER_INT.format(total)})`,
+    measured: true,
+  };
 }
 
 export function normalizeTrend(value: unknown): TrendStatus {
@@ -110,7 +282,7 @@ export function normalizeTrend(value: unknown): TrendStatus {
     return 'STABIL';
   }
 
-  const upper = String(value ?? '').trim().toUpperCase();
+  const upper = getNonEmptyString(value)?.toUpperCase() ?? '';
   if (upper === 'NEW' || upper === 'BARU' || upper === 'ENTER' || upper === 'ENTRY') {
     return 'NEW';
   }
@@ -126,130 +298,202 @@ export function normalizeTrend(value: unknown): TrendStatus {
   return 'STABIL';
 }
 
-const VERIFIED_STATUSES = new Set([
-  'VERIFIED',
-  'TERVERIFIKASI',
-  'APPROVED',
-  'ACTIVE',
-  'PASS',
-  'PASSED',
-  'LOLOS',
-  'VALID',
-  'OK',
-]);
+function isValidCandidate(item: RawCandidateInput): boolean {
+  // 1. Valid symbol
+  const rawSymbol = getNonEmptyString(item.symbol ?? item.ticker)?.toUpperCase();
+  if (!rawSymbol || !VALID_SYMBOL_REGEX.test(rawSymbol)) return false;
 
-function isVerifiedCandidate(item: RawCandidateInput): boolean {
-  // Allow Stitch camelCase snapshots that omit verification_status
-  if (item.verification_status === undefined || item.verification_status === null) {
-    return true;
+  // 2. Explicit verification_status (never accept empty, unknown, or "ACTIVE" alone)
+  const verStatus = getNonEmptyString(item.verification_status)?.toUpperCase();
+  if (!verStatus || !EXPLICIT_VERIFIED_STATUSES.has(verStatus)) return false;
+
+  // 3. Explicit verification evidence metadata required
+  const evidenceId = getNonEmptyString(item.verification_evidence_id);
+  const evidenceTs = isValidTimestamp(item.verification_timestamp);
+  const validationMethod = getNonEmptyString(item.validation_method);
+  if (!evidenceId || !evidenceTs || !validationMethod) return false;
+
+  // 4. Data status must be explicitly allowed (STALE/INVALID/UNAVAILABLE/UNKNOWN rejected)
+  const dataStatus = parseDataStatus(item.data_status);
+  if (REJECTED_DATA_STATUSES.has(dataStatus) || !ALLOWED_DATA_STATUSES.has(dataStatus)) {
+    return false;
   }
-  const status = String(item.verification_status).trim().toUpperCase();
-  if (!status) return false;
-  return VERIFIED_STATUSES.has(status);
+
+  // 5. Traceable source and valid source timestamp required
+  const source = getNonEmptyString(item.source);
+  const sourceTs = isValidTimestamp(item.source_timestamp ?? item.timestamp);
+  if (!source || !sourceTs) return false;
+
+  return true;
 }
 
 export function normalizeCandidate(
   item: RawCandidateInput,
   fallbackRank: number
-): CandidateRow {
-  const rawTicker = item.symbol ?? item.ticker ?? '—';
-  const ticker = isBlank(rawTicker) ? '—' : String(rawTicker).trim().toUpperCase();
+): CandidateRow | null {
+  if (!item || typeof item !== 'object') return null;
+  if (!isValidCandidate(item)) return null;
 
-  const rawRank = Number(item.rank);
-  const rank = Number.isFinite(rawRank) && rawRank > 0 ? Math.trunc(rawRank) : fallbackRank;
+  const ticker = getNonEmptyString(item.symbol ?? item.ticker)!.toUpperCase();
+  const verStatus = getNonEmptyString(item.verification_status)!.toUpperCase();
+  const evidenceId = getNonEmptyString(item.verification_evidence_id)!;
+  const evidenceTs = isValidTimestamp(item.verification_timestamp)!;
+  const validationMethod = getNonEmptyString(item.validation_method)!;
+  const dataStatus = parseDataStatus(item.data_status);
+  const source = getNonEmptyString(item.source)!;
+  const sourceTimestamp = isValidTimestamp(item.source_timestamp ?? item.timestamp)!;
+  const fetchTimestamp = isValidTimestamp(item.fetch_timestamp);
 
-  const hasSampleField = Object.prototype.hasOwnProperty.call(item, 'accuracy_sample_size');
-  const sampleSize =
-    typeof item.accuracy_sample_size === 'number' && Number.isFinite(item.accuracy_sample_size)
-      ? Math.trunc(item.accuracy_sample_size)
+  const rawRank = parseStrictJsonNumber(item.rank);
+  const rank =
+    rawRank !== null && rawRank > 0 && Number.isInteger(rawRank) ? rawRank : fallbackRank;
+
+  const accuracyEvidence = extractAccuracyEvidence(item);
+  const accuracyResult = formatAccuracyCell(item.accuracy, accuracyEvidence);
+
+  const rawReason =
+    item.ranking_reason ??
+    item.analysis_summary ??
+    item.reason ??
+    item.description ??
+    item.summary ??
+    item.catalyst ??
+    item.notes;
+
+  const netReturnVal =
+    typeof item.net_return === 'number' && Number.isFinite(item.net_return)
+      ? formatPercentageId(item.net_return <= 1 && item.net_return >= -1 ? item.net_return * 100 : item.net_return)
+      : undefined;
+
+  const riskRewardVal =
+    typeof item.risk_reward === 'number' && Number.isFinite(item.risk_reward) && item.risk_reward > 0
+      ? ID_NUMBER_PRICE.format(item.risk_reward)
       : null;
-  const horizon = !isBlank(item.accuracy_horizon) ? String(item.accuracy_horizon).trim() : null;
 
   return {
     rank,
     ticker,
-    companyName: !isBlank(item.company_name) ? String(item.company_name).trim() : undefined,
+    companyName: getNonEmptyString(item.company_name) ?? undefined,
     trend: normalizeTrend(item.ranking_change ?? item.trend),
-    marketPrice: item.market_price != null ? formatPriceCell(item.market_price) : undefined,
-    buyPrice: formatPriceCell(item.buy_price ?? item.buyPrice),
-    buyLot: formatLotCell(item.lot_buy ?? item.buyLot),
-    sellPrice: formatPriceCell(item.sell_price ?? item.sellPrice),
-    sellLot: formatLotCell(item.lot_sell ?? item.sellLot),
-    netReturn: !isBlank(item.net_return) ? String(item.net_return).trim() : undefined,
-    accuracy: formatAccuracyCell(item.accuracy, sampleSize, hasSampleField, horizon),
-    accuracySampleSize: sampleSize,
-    accuracyHorizon: horizon,
-    riskReward: !isBlank(item.risk_reward) ? String(item.risk_reward).trim() : null,
-    dataStatus: !isBlank(item.data_status) ? String(item.data_status).trim().toUpperCase() : null,
-    verificationStatus: !isBlank(item.verification_status)
-      ? String(item.verification_status).trim().toUpperCase()
-      : null,
-    source: !isBlank(item.source) ? String(item.source).trim() : null,
-    timestamp: !isBlank(item.timestamp) ? String(item.timestamp).trim() : null,
+    marketPrice: formatPriceId(item.market_price),
+    buyPrice: formatPriceId(item.buy_price ?? item.buyPrice),
+    buyLot: formatLotId(item.lot_buy ?? item.buyLot),
+    sellPrice: formatPriceId(item.sell_price ?? item.sellPrice),
+    sellLot: formatLotId(item.lot_sell ?? item.sellLot),
+    netReturn: netReturnVal,
+    accuracy: accuracyResult.display,
+    accuracyMeasured: accuracyResult.measured,
+    accuracyEvidence,
+    riskReward: riskRewardVal,
+    dataStatus,
+    verificationStatus: verStatus,
+    verificationEvidence: {
+      verificationStatus: verStatus,
+      verificationEvidenceId: evidenceId,
+      verificationTimestamp: evidenceTs,
+      validationMethod,
+    },
+    source,
+    sourceTimestamp,
+    fetchTimestamp,
+    reason: !isBlank(rawReason) ? String(rawReason).trim() : null,
   };
 }
 
 /**
- * Normalizes and de-duplicates incoming backend candidates while filtering out
- * any unverified candidates from the active list. Preserves backend rank order.
+ * Strictly validates, normalizes, and deduplicates backend candidates.
+ * Preserves backend rank order without recalculating rankings on the frontend.
  */
-export function normalizeSnapshotRows(rawRows: RawCandidateInput[]): CandidateRow[] {
+export function normalizeSnapshotRows(rawRows: RawCandidateInput[]): NormalizationResult {
   const seen = new Set<string>();
   const verified: CandidateRow[] = [];
+  let rejectedCount = 0;
 
   rawRows.forEach((item, idx) => {
-    if (!item || typeof item !== 'object') return;
-    if (!isVerifiedCandidate(item)) return;
-
     const normalized = normalizeCandidate(item, idx + 1);
-    if (normalized.ticker === '—' || seen.has(normalized.ticker)) return;
+    if (!normalized) {
+      rejectedCount += 1;
+      return;
+    }
+    if (seen.has(normalized.ticker)) {
+      rejectedCount += 1;
+      return;
+    }
     seen.add(normalized.ticker);
     verified.push(normalized);
   });
 
   verified.sort((a, b) => a.rank - b.rank);
-  return verified;
-}
-
-export function normalizeMeta(
-  current: StatusMeta,
-  patch?: RawStatusInput
-): StatusMeta {
-  if (!patch) return current;
-
-  const statusRaw = patch.runtime_status ?? patch.supervisor_status ?? patch.status;
-  const marketRaw = patch.market_status ?? patch.market;
-  const dataRaw = patch.data_status ?? patch.data;
-  const timestampRaw = patch.last_update ?? patch.timestamp;
-  const sourceRaw = patch.data_source_status ?? patch.source;
 
   return {
-    status: !isBlank(statusRaw) ? String(statusRaw).trim().toUpperCase() : current.status,
-    market: !isBlank(marketRaw) ? String(marketRaw).trim().toUpperCase() : current.market,
-    data: !isBlank(dataRaw) ? String(dataRaw).trim().toUpperCase() : current.data,
-    timestamp: !isBlank(timestampRaw)
-      ? String(timestampRaw).trim().toUpperCase()
-      : current.timestamp,
-    activeCandidates:
+    rows: verified,
+    totalReceived: rawRows.length,
+    verifiedCount: verified.length,
+    rejectedCount,
+  };
+}
+
+export function normalizeMeta(current: StatusMeta, patch?: RawStatusMeta): StatusMeta {
+  if (!patch) return current;
+
+  const supRaw = patch.supervisor_status ?? patch.runtime_status ?? patch.status;
+  const mktRaw = patch.market_status ?? patch.market;
+  const dataRaw = patch.data_status ?? patch.data;
+  const rankTsRaw = patch.ranking_updated_at ?? patch.last_update ?? patch.timestamp;
+  const srcTsRaw = patch.source_timestamp;
+  const sourceRaw = patch.data_source_status ?? patch.source;
+  const revRaw = patch.ranking_revision ?? patch.revision;
+
+  let nextRevision = current.revision;
+  if (typeof revRaw === 'number' && Number.isFinite(revRaw)) {
+    nextRevision = revRaw;
+  } else if (typeof revRaw === 'string' && /^\d+$/.test(revRaw.trim())) {
+    nextRevision = Number(revRaw.trim());
+  }
+
+  return {
+    ...current,
+    supervisorStatus: supRaw !== undefined ? parseSupervisorStatus(supRaw) : current.supervisorStatus,
+    marketStatus: mktRaw !== undefined ? parseMarketStatus(mktRaw) : current.marketStatus,
+    dataStatus: dataRaw !== undefined ? parseDataStatus(dataRaw) : current.dataStatus,
+    rankingUpdatedAt:
+      rankTsRaw !== undefined
+        ? getNonEmptyString(rankTsRaw) ?? '—'
+        : current.rankingUpdatedAt,
+    sourceTimestamp:
+      srcTsRaw !== undefined
+        ? getNonEmptyString(srcTsRaw) ?? '—'
+        : current.sourceTimestamp,
+    backendActiveCandidates:
       typeof patch.active_candidates === 'number' &&
-      Number.isFinite(patch.active_candidates) &&
+      Number.isInteger(patch.active_candidates) &&
       patch.active_candidates >= 0
-        ? Math.trunc(patch.active_candidates)
-        : current.activeCandidates,
-    dataSourceStatus: !isBlank(sourceRaw)
-      ? String(sourceRaw).trim().toUpperCase()
-      : current.dataSourceStatus,
+        ? patch.active_candidates
+        : current.backendActiveCandidates,
+    dataSourceStatus:
+      sourceRaw !== undefined
+        ? getNonEmptyString(sourceRaw)?.toUpperCase() ?? null
+        : current.dataSourceStatus,
+    revision: nextRevision,
   };
 }
 
 export function areMetaEqual(a: StatusMeta, b: StatusMeta): boolean {
   return (
-    a.status === b.status &&
-    a.market === b.market &&
-    a.data === b.data &&
-    a.timestamp === b.timestamp &&
-    a.activeCandidates === b.activeCandidates &&
-    a.dataSourceStatus === b.dataSourceStatus
+    a.supervisorStatus === b.supervisorStatus &&
+    a.streamConnectionStatus === b.streamConnectionStatus &&
+    a.marketStatus === b.marketStatus &&
+    a.dataStatus === b.dataStatus &&
+    a.rankingUpdatedAt === b.rankingUpdatedAt &&
+    a.sourceTimestamp === b.sourceTimestamp &&
+    a.backendActiveCandidates === b.backendActiveCandidates &&
+    a.dataSourceStatus === b.dataSourceStatus &&
+    a.lastError === b.lastError &&
+    a.revision === b.revision &&
+    a.endpointStatus.ranking === b.endpointStatus.ranking &&
+    a.endpointStatus.system === b.endpointStatus.system &&
+    a.endpointStatus.market === b.endpointStatus.market &&
+    a.endpointStatus.health === b.endpointStatus.health
   );
 }
 
@@ -266,7 +510,11 @@ export function areCandidatesEqual(a: CandidateRow[], b: CandidateRow[]): boolea
       x.buyLot !== y.buyLot ||
       x.sellPrice !== y.sellPrice ||
       x.sellLot !== y.sellLot ||
-      x.accuracy !== y.accuracy
+      x.accuracy !== y.accuracy ||
+      x.dataStatus !== y.dataStatus ||
+      x.source !== y.source ||
+      x.sourceTimestamp !== y.sourceTimestamp ||
+      x.reason !== y.reason
     ) {
       return false;
     }
@@ -274,57 +522,25 @@ export function areCandidatesEqual(a: CandidateRow[], b: CandidateRow[]): boolea
   return true;
 }
 
-function parseComparableNumber(raw: string): number | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed === '—' || trimmed === '-' || trimmed.toUpperCase() === 'BELUM TERUKUR') {
+function parseFormattedIdNumber(formatted: string): number | null {
+  if (!formatted || formatted === '—' || formatted === 'BELUM TERUKUR') return null;
+  // Values inside CandidateRow were formatted strictly by Intl.NumberFormat('id-ID')
+  const cleaned = formatted.replace(/%/g, '').replace(/\s*\(n=.*\)$/, '').trim();
+  if (!/^-?\d{1,3}(\.\d{3})*(,\d+)?$|^-?\d+(,\d+)?$/.test(cleaned)) {
     return null;
   }
-  // Support Indonesian formatted decimals (e.g. 9.800,5 -> 9800.5) and standard numbers
-  let normalized = trimmed.replace(/rp/gi, '').replace(/%/g, '').replace(/\s+/g, '');
-  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(normalized)) {
-    normalized = normalized.replace(/\./g, '').replace(',', '.');
-  } else {
-    normalized = normalized.replace(/,/g, '');
-  }
-  const parsed = Number(normalized);
+  const parsed = Number(cleaned.replace(/\./g, '').replace(',', '.'));
   return Number.isFinite(parsed) ? parsed : null;
 }
 
 function compareValueDirection(oldVal: string, newVal: string): ChangeDirection {
-  const a = parseComparableNumber(oldVal);
-  const b = parseComparableNumber(newVal);
+  const a = parseFormattedIdNumber(oldVal);
+  const b = parseFormattedIdNumber(newVal);
   if (a !== null && b !== null) {
     if (b > a) return 'up';
     if (b < a) return 'down';
   }
   return 'neutral';
-}
-
-export function computeDiffHighlights(
-  previous: CandidateRow[],
-  next: CandidateRow[]
-): HighlightMap {
-  const prevMap = new Map(previous.map((r) => [r.ticker, r]));
-  const diff: HighlightMap = {};
-
-  next.forEach((row) => {
-    const old = prevMap.get(row.ticker);
-    if (!old) {
-      diff[row.ticker] = ['ticker'];
-      return;
-    }
-    const changed: CandidateColumnKey[] = [];
-    if (old.rank !== row.rank || old.trend !== row.trend) changed.push('ticker');
-    if (old.buyPrice !== row.buyPrice) changed.push('buyPrice');
-    if (old.buyLot !== row.buyLot) changed.push('buyLot');
-    if (old.sellPrice !== row.sellPrice) changed.push('sellPrice');
-    if (old.sellLot !== row.sellLot) changed.push('sellLot');
-    if (old.accuracy !== row.accuracy) changed.push('accuracy');
-    if (changed.length > 0) diff[row.ticker] = changed;
-  });
-
-  return diff;
 }
 
 export function computeDirectionalChanges(

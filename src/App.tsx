@@ -4,7 +4,7 @@ import { TerminalHeader } from './components/TerminalHeader';
 import { useSahamData } from './hooks/useSahamData';
 
 export default function App() {
-  const { meta, candidates, cellChanges, rowChanges } = useSahamData();
+  const { meta, candidates, stats, cellChanges, rowChanges, loadSymbolDetail } = useSahamData();
 
   return (
     <div className="min-h-dvh flex flex-col bg-background text-on-background p-sm sm:p-xl">
@@ -12,10 +12,15 @@ export default function App() {
         <TerminalHeader meta={meta} />
         <RankingTable
           rows={candidates}
+          meta={meta}
+          stats={stats}
           cellChanges={cellChanges}
           rowChanges={rowChanges}
+          onExpandSymbol={(symbol) => {
+            void loadSymbolDetail(symbol);
+          }}
         />
-        <TerminalFooter meta={meta} candidateCount={candidates.length} />
+        <TerminalFooter meta={meta} stats={stats} />
       </div>
     </div>
   );

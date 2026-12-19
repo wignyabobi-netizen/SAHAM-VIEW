@@ -244,6 +244,21 @@
   color: #FF6B00;
 }
 
+@keyframes detail-reveal {
+  0% {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.detail-panel-enter {
+  animation: detail-reveal 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .transition-colors {
     transition-duration: 0ms !important;
@@ -256,7 +271,8 @@
   .row-anim-new,
   .cell-anim-up,
   .cell-anim-down,
-  .cell-anim-new {
+  .cell-anim-new,
+  .detail-panel-enter {
     animation: none !important;
     transform: none !important;
   }
