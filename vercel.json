@@ -1,0 +1,10 @@
+{
+  "outputDirectory": "dist",
+  "framework": "vite",
+  "routes": [
+    {
+      "src": "/^/(.*)$",
+      "dest": "/index.html"
+    }
+  ]
+}
