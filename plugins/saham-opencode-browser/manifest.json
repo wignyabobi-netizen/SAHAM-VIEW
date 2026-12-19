@@ -1,0 +1,8 @@
+{
+  "id": "saham-opencode-browser",
+  "name": "SAHAM OpenCode Browser",
+  "description": "Open browser built-in OpenCode for SAHAM-Intelligence dashboard",
+  "version": "1.0.0",
+  "main": "init.js",
+  "permissions": ["commands", "network", "tabs"]
+}

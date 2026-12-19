@@ -1,0 +1,616 @@
+import type {
+  AccuracyEvidence,
+  CandidateColumnKey,
+  CandidateRow,
+  CanonicalDataStatus,
+  CellChangeMap,
+  ChangeDirection,
+  MarketStatus,
+  NormalizationResult,
+  RawCandidateInput,
+  RawStatusMeta,
+  RowChangeMap,
+  StatusMeta,
+  SupervisorStatus,
+  TrendStatus,
+} from '../types/ranking';
+
+export const EMPTY_META: StatusMeta = {
+  supervisorStatus: 'UNKNOWN',
+  streamConnectionStatus: 'DISCONNECTED',
+  marketStatus: 'UNKNOWN',
+  dataStatus: 'UNAVAILABLE',
+  rankingUpdatedAt: '—',
+  sourceTimestamp: '—',
+  backendActiveCandidates: null,
+  dataSourceStatus: null,
+  lastError: null,
+  endpointStatus: {
+    ranking: 'IDLE',
+    system: 'IDLE',
+    market: 'IDLE',
+    health: 'IDLE',
+  },
+  revision: null,
+};
+
+const ID_NUMBER_INT = new Intl.NumberFormat('id-ID', {
+  maximumFractionDigits: 0,
+});
+
+const ID_NUMBER_PRICE = new Intl.NumberFormat('id-ID', {
+  maximumFractionDigits: 2,
+});
+
+const ID_NUMBER_PCT = new Intl.NumberFormat('id-ID', {
+  maximumFractionDigits: 1,
+});
+
+const VALID_SYMBOL_REGEX = /^[A-Z0-9][A-Z0-9.-]{0,11}$/;
+
+const EXPLICIT_VERIFIED_STATUSES = new Set([
+  'VERIFIED',
+  'TERVERIFIKASI',
+  'PASSED_VERIFICATION',
+  'VERIFICATION_PASSED',
+]);
+
+const ALLOWED_DATA_STATUSES = new Set<CanonicalDataStatus>([
+  'LIVE_VERIFIED',
+  'DELAYED',
+  'END_OF_DAY',
+  'HISTORICAL',
+]);
+
+const REJECTED_DATA_STATUSES = new Set<CanonicalDataStatus>([
+  'STALE',
+  'INVALID',
+  'UNAVAILABLE',
+  'UNKNOWN',
+]);
+
+const VALID_EVALUATION_STATUSES = new Set([
+  'VALID',
+  'VERIFIED',
+  'EVALUATED',
+  'OUT_OF_SAMPLE_VALID',
+  'PASSED',
+]);
+
+function isBlank(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === 'number' && !Number.isFinite(value)) return true;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return true;
+    const lower = trimmed.toLowerCase();
+    return lower === 'null' || lower === 'undefined' || lower === 'nan' || lower === 'infinity' || lower === '-infinity';
+  }
+  return false;
+}
+
+function getNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'null' || lower === 'undefined' || lower === 'nan' || lower === 'infinity') {
+    return null;
+  }
+  return trimmed;
+}
+
+function isValidTimestamp(value: unknown): string | null {
+  const str = getNonEmptyString(value);
+  if (!str || str === '—' || str === '-') return null;
+  const parsed = Date.parse(str);
+  if (Number.isFinite(parsed)) {
+    return str;
+  }
+  return null;
+}
+
+/**
+ * Accepts only strict JSON numbers. Rejects formatted or ambiguous numeric strings
+ * (such as "9.800" or "9,800") to prevent misinterpreting thousands/decimal separators.
+ */
+export function parseStrictJsonNumber(value: unknown): number | null {
+  if (typeof value !== 'number') return null;
+  if (!Number.isFinite(value)) return null;
+  return value;
+}
+
+export function formatPriceId(value: unknown): string {
+  const num = parseStrictJsonNumber(value);
+  if (num === null || num <= 0) return '—';
+  return ID_NUMBER_PRICE.format(num);
+}
+
+export function formatLotId(value: unknown): string {
+  const num = parseStrictJsonNumber(value);
+  if (num === null || num < 0 || !Number.isInteger(num)) return '—';
+  return ID_NUMBER_INT.format(num);
+}
+
+export function formatPercentageId(value: number): string {
+  return `${ID_NUMBER_PCT.format(value)}%`;
+}
+
+export function parseDataStatus(value: unknown): CanonicalDataStatus {
+  const raw = getNonEmptyString(value);
+  if (!raw) return 'UNKNOWN';
+  const upper = raw.toUpperCase().replace(/\s+/g, '_');
+  if (upper === 'LIVE_VERIFIED') return 'LIVE_VERIFIED';
+  if (upper === 'DELAYED') return 'DELAYED';
+  if (upper === 'END_OF_DAY' || upper === 'EOD') return 'END_OF_DAY';
+  if (upper === 'HISTORICAL') return 'HISTORICAL';
+  if (upper === 'STALE' || upper === 'EXPIRED') return 'STALE';
+  if (upper === 'INVALID') return 'INVALID';
+  if (upper === 'UNAVAILABLE') return 'UNAVAILABLE';
+  return 'UNKNOWN';
+}
+
+export function parseSupervisorStatus(value: unknown): SupervisorStatus {
+  const raw = getNonEmptyString(value);
+  if (!raw) return 'UNKNOWN';
+  const upper = raw.toUpperCase();
+  if (upper === 'RUNNING' || upper === 'ONLINE') return 'RUNNING';
+  if (upper === 'STOPPED' || upper === 'OFFLINE') return 'STOPPED';
+  if (upper === 'STANDBY') return 'STANDBY';
+  if (upper === 'PAUSED') return 'PAUSED';
+  return 'UNKNOWN';
+}
+
+export function parseMarketStatus(value: unknown): MarketStatus {
+  const raw = getNonEmptyString(value);
+  if (!raw) return 'UNKNOWN';
+  const upper = raw.toUpperCase().replace(/\s+/g, '_');
+  if (upper === 'OPEN') return 'OPEN';
+  if (upper === 'CLOSED') return 'CLOSED';
+  if (upper === 'PRE_OPEN') return 'PRE_OPEN';
+  if (upper === 'PRE_CLOSE') return 'PRE_CLOSE';
+  if (upper === 'SUSPENDED') return 'SUSPENDED';
+  return 'UNKNOWN';
+}
+
+export function extractAccuracyEvidence(item: RawCandidateInput): AccuracyEvidence {
+  const sampleSize =
+    typeof item.accuracy_sample_size === 'number' &&
+    Number.isInteger(item.accuracy_sample_size) &&
+    item.accuracy_sample_size >= 0
+      ? item.accuracy_sample_size
+      : null;
+
+  const successfulCount =
+    typeof item.successful_sample_count === 'number' &&
+    Number.isInteger(item.successful_sample_count) &&
+    item.successful_sample_count >= 0
+      ? item.successful_sample_count
+      : null;
+
+  const failedCount =
+    typeof item.failed_sample_count === 'number' &&
+    Number.isInteger(item.failed_sample_count) &&
+    item.failed_sample_count >= 0
+      ? item.failed_sample_count
+      : null;
+
+  const leakageFree =
+    typeof item.leakage_free === 'boolean'
+      ? item.leakage_free
+      : typeof item.no_lookahead_bias === 'boolean'
+        ? item.no_lookahead_bias
+        : null;
+
+  const horizonReached =
+    typeof item.horizon_reached === 'boolean' ? item.horizon_reached : null;
+
+  return {
+    accuracyValidationId: getNonEmptyString(item.accuracy_validation_id),
+    accuracyMethod: getNonEmptyString(item.accuracy_method),
+    accuracyEvaluatedAt: isValidTimestamp(item.accuracy_evaluated_at),
+    accuracyHorizon: getNonEmptyString(item.accuracy_horizon),
+    accuracySampleSize: sampleSize,
+    successfulSampleCount: successfulCount,
+    failedSampleCount: failedCount,
+    datasetReference: getNonEmptyString(item.dataset_reference),
+    strategyVersion: getNonEmptyString(item.strategy_version),
+    evaluationStatus: getNonEmptyString(item.evaluation_status)?.toUpperCase() ?? null,
+    horizonReached,
+    leakageFree,
+  };
+}
+
+/**
+ * Formats accuracy ONLY when full historical evaluation evidence is present and internally
+ * consistent. Otherwise strictly returns "BELUM TERUKUR".
+ */
+export function formatAccuracyCell(
+  rawAccuracy: unknown,
+  evidence: AccuracyEvidence
+): { display: string; measured: boolean } {
+  const unmeasured = { display: 'BELUM TERUKUR', measured: false };
+
+  // Accuracy must be a strict JSON number in [0, 1] or [0, 100]
+  const rawNum = parseStrictJsonNumber(rawAccuracy);
+  if (rawNum === null || rawNum < 0) return unmeasured;
+
+  // All 10 evidence requirements must pass strictly
+  if (!evidence.evaluationStatus || !VALID_EVALUATION_STATUSES.has(evidence.evaluationStatus)) {
+    return unmeasured;
+  }
+  if (!evidence.accuracyMethod) return unmeasured;
+  if (!evidence.accuracyValidationId) return unmeasured;
+  if (!evidence.accuracyHorizon) return unmeasured;
+  if (!evidence.datasetReference) return unmeasured;
+  if (!evidence.accuracyEvaluatedAt) return unmeasured;
+  if (evidence.leakageFree !== true) return unmeasured;
+  if (evidence.horizonReached !== true) return unmeasured;
+
+  const total = evidence.accuracySampleSize;
+  const success = evidence.successfulSampleCount;
+  const failed = evidence.failedSampleCount;
+
+  if (total === null || total <= 0 || success === null || failed === null) {
+    return unmeasured;
+  }
+  if (success + failed !== total) {
+    return unmeasured;
+  }
+
+  // Normalize ratio (0..1) vs percentage (0..100) and confirm consistency with actual outcomes
+  const pct = rawNum <= 1 ? rawNum * 100 : rawNum;
+  if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+    return unmeasured;
+  }
+
+  const expectedPct = (success / total) * 100;
+  if (Math.abs(pct - expectedPct) > 0.5) {
+    return unmeasured;
+  }
+
+  return {
+    display: `${formatPercentageId(expectedPct)} (n=${ID_NUMBER_INT.format(total)})`,
+    measured: true,
+  };
+}
+
+export function normalizeTrend(value: unknown): TrendStatus {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    if (value > 0) return 'NAIK';
+    if (value < 0) return 'TURUN';
+    return 'STABIL';
+  }
+
+  const upper = getNonEmptyString(value)?.toUpperCase() ?? '';
+  if (upper === 'NEW' || upper === 'BARU' || upper === 'ENTER' || upper === 'ENTRY') {
+    return 'NEW';
+  }
+  if (upper === 'NAIK' || upper === 'UP' || upper === 'RISING' || upper.startsWith('+')) {
+    return 'NAIK';
+  }
+  if (upper === 'TURUN' || upper === 'DOWN' || upper === 'FALLING' || upper.startsWith('-')) {
+    return upper === '-' ? 'STABIL' : 'TURUN';
+  }
+  if (upper === 'REMOVED' || upper === 'KELUAR' || upper === 'EXIT' || upper === 'DROPPED') {
+    return 'REMOVED';
+  }
+  return 'STABIL';
+}
+
+function isValidCandidate(item: RawCandidateInput): boolean {
+  // 1. Valid symbol
+  const rawSymbol = getNonEmptyString(item.symbol ?? item.ticker)?.toUpperCase();
+  if (!rawSymbol || !VALID_SYMBOL_REGEX.test(rawSymbol)) return false;
+
+  // 2. Explicit verification_status (never accept empty, unknown, or "ACTIVE" alone)
+  const verStatus = getNonEmptyString(item.verification_status)?.toUpperCase();
+  if (!verStatus || !EXPLICIT_VERIFIED_STATUSES.has(verStatus)) return false;
+
+  // 3. Explicit verification evidence metadata required
+  const evidenceId = getNonEmptyString(item.verification_evidence_id);
+  const evidenceTs = isValidTimestamp(item.verification_timestamp);
+  const validationMethod = getNonEmptyString(item.validation_method);
+  if (!evidenceId || !evidenceTs || !validationMethod) return false;
+
+  // 4. Data status must be explicitly allowed (STALE/INVALID/UNAVAILABLE/UNKNOWN rejected)
+  const dataStatus = parseDataStatus(item.data_status);
+  if (REJECTED_DATA_STATUSES.has(dataStatus) || !ALLOWED_DATA_STATUSES.has(dataStatus)) {
+    return false;
+  }
+
+  // 5. Traceable source and valid source timestamp required
+  const source = getNonEmptyString(item.source);
+  const sourceTs = isValidTimestamp(item.source_timestamp ?? item.timestamp);
+  if (!source || !sourceTs) return false;
+
+  return true;
+}
+
+export function normalizeCandidate(
+  item: RawCandidateInput,
+  fallbackRank: number
+): CandidateRow | null {
+  if (!item || typeof item !== 'object') return null;
+  if (!isValidCandidate(item)) return null;
+
+  const ticker = getNonEmptyString(item.symbol ?? item.ticker)!.toUpperCase();
+  const verStatus = getNonEmptyString(item.verification_status)!.toUpperCase();
+  const evidenceId = getNonEmptyString(item.verification_evidence_id)!;
+  const evidenceTs = isValidTimestamp(item.verification_timestamp)!;
+  const validationMethod = getNonEmptyString(item.validation_method)!;
+  const dataStatus = parseDataStatus(item.data_status);
+  const source = getNonEmptyString(item.source)!;
+  const sourceTimestamp = isValidTimestamp(item.source_timestamp ?? item.timestamp)!;
+  const fetchTimestamp = isValidTimestamp(item.fetch_timestamp);
+
+  const rawRank = parseStrictJsonNumber(item.rank);
+  const rank =
+    rawRank !== null && rawRank > 0 && Number.isInteger(rawRank) ? rawRank : fallbackRank;
+
+  const accuracyEvidence = extractAccuracyEvidence(item);
+  const accuracyResult = formatAccuracyCell(item.accuracy, accuracyEvidence);
+
+  const rawReason =
+    item.ranking_reason ??
+    item.analysis_summary ??
+    item.reason ??
+    item.description ??
+    item.summary ??
+    item.catalyst ??
+    item.notes;
+
+  const netReturnVal =
+    typeof item.net_return === 'number' && Number.isFinite(item.net_return)
+      ? formatPercentageId(item.net_return <= 1 && item.net_return >= -1 ? item.net_return * 100 : item.net_return)
+      : undefined;
+
+  const riskRewardVal =
+    typeof item.risk_reward === 'number' && Number.isFinite(item.risk_reward) && item.risk_reward > 0
+      ? ID_NUMBER_PRICE.format(item.risk_reward)
+      : null;
+
+  return {
+    rank,
+    ticker,
+    companyName: getNonEmptyString(item.company_name) ?? undefined,
+    trend: normalizeTrend(item.ranking_change ?? item.trend),
+    marketPrice: formatPriceId(item.market_price),
+    buyPrice: formatPriceId(item.buy_price ?? item.buyPrice),
+    buyLot: formatLotId(item.lot_buy ?? item.buyLot),
+    sellPrice: formatPriceId(item.sell_price ?? item.sellPrice),
+    sellLot: formatLotId(item.lot_sell ?? item.sellLot),
+    netReturn: netReturnVal,
+    accuracy: accuracyResult.display,
+    accuracyMeasured: accuracyResult.measured,
+    accuracyEvidence,
+    riskReward: riskRewardVal,
+    dataStatus,
+    verificationStatus: verStatus,
+    verificationEvidence: {
+      verificationStatus: verStatus,
+      verificationEvidenceId: evidenceId,
+      verificationTimestamp: evidenceTs,
+      validationMethod,
+    },
+    source,
+    sourceTimestamp,
+    fetchTimestamp,
+    reason: !isBlank(rawReason) ? String(rawReason).trim() : null,
+  };
+}
+
+/**
+ * Strictly validates, normalizes, and deduplicates backend candidates.
+ * Preserves backend rank order without recalculating rankings on the frontend.
+ */
+export function normalizeSnapshotRows(rawRows: RawCandidateInput[]): NormalizationResult {
+  const seen = new Set<string>();
+  const verified: CandidateRow[] = [];
+  let rejectedCount = 0;
+
+  rawRows.forEach((item, idx) => {
+    const normalized = normalizeCandidate(item, idx + 1);
+    if (!normalized) {
+      rejectedCount += 1;
+      return;
+    }
+    if (seen.has(normalized.ticker)) {
+      rejectedCount += 1;
+      return;
+    }
+    seen.add(normalized.ticker);
+    verified.push(normalized);
+  });
+
+  verified.sort((a, b) => a.rank - b.rank);
+
+  return {
+    rows: verified,
+    totalReceived: rawRows.length,
+    verifiedCount: verified.length,
+    rejectedCount,
+  };
+}
+
+export function normalizeMeta(current: StatusMeta, patch?: RawStatusMeta): StatusMeta {
+  if (!patch) return current;
+
+  const supRaw = patch.supervisor_status ?? patch.runtime_status ?? patch.status;
+  const mktRaw = patch.market_status ?? patch.market;
+  const dataRaw = patch.data_status ?? patch.data;
+  const rankTsRaw = patch.ranking_updated_at ?? patch.last_update ?? patch.timestamp;
+  const srcTsRaw = patch.source_timestamp;
+  const sourceRaw = patch.data_source_status ?? patch.source;
+  const revRaw = patch.ranking_revision ?? patch.revision;
+
+  let nextRevision = current.revision;
+  if (typeof revRaw === 'number' && Number.isFinite(revRaw)) {
+    nextRevision = revRaw;
+  } else if (typeof revRaw === 'string' && /^\d+$/.test(revRaw.trim())) {
+    nextRevision = Number(revRaw.trim());
+  }
+
+  return {
+    ...current,
+    supervisorStatus: supRaw !== undefined ? parseSupervisorStatus(supRaw) : current.supervisorStatus,
+    marketStatus: mktRaw !== undefined ? parseMarketStatus(mktRaw) : current.marketStatus,
+    dataStatus: dataRaw !== undefined ? parseDataStatus(dataRaw) : current.dataStatus,
+    rankingUpdatedAt:
+      rankTsRaw !== undefined
+        ? getNonEmptyString(rankTsRaw) ?? '—'
+        : current.rankingUpdatedAt,
+    sourceTimestamp:
+      srcTsRaw !== undefined
+        ? getNonEmptyString(srcTsRaw) ?? '—'
+        : current.sourceTimestamp,
+    backendActiveCandidates:
+      typeof patch.active_candidates === 'number' &&
+      Number.isInteger(patch.active_candidates) &&
+      patch.active_candidates >= 0
+        ? patch.active_candidates
+        : current.backendActiveCandidates,
+    dataSourceStatus:
+      sourceRaw !== undefined
+        ? getNonEmptyString(sourceRaw)?.toUpperCase() ?? null
+        : current.dataSourceStatus,
+    revision: nextRevision,
+  };
+}
+
+export function areMetaEqual(a: StatusMeta, b: StatusMeta): boolean {
+  return (
+    a.supervisorStatus === b.supervisorStatus &&
+    a.streamConnectionStatus === b.streamConnectionStatus &&
+    a.marketStatus === b.marketStatus &&
+    a.dataStatus === b.dataStatus &&
+    a.rankingUpdatedAt === b.rankingUpdatedAt &&
+    a.sourceTimestamp === b.sourceTimestamp &&
+    a.backendActiveCandidates === b.backendActiveCandidates &&
+    a.dataSourceStatus === b.dataSourceStatus &&
+    a.lastError === b.lastError &&
+    a.revision === b.revision &&
+    a.endpointStatus.ranking === b.endpointStatus.ranking &&
+    a.endpointStatus.system === b.endpointStatus.system &&
+    a.endpointStatus.market === b.endpointStatus.market &&
+    a.endpointStatus.health === b.endpointStatus.health
+  );
+}
+
+export function areCandidatesEqual(a: CandidateRow[], b: CandidateRow[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.rank !== y.rank ||
+      x.ticker !== y.ticker ||
+      x.trend !== y.trend ||
+      x.buyPrice !== y.buyPrice ||
+      x.buyLot !== y.buyLot ||
+      x.sellPrice !== y.sellPrice ||
+      x.sellLot !== y.sellLot ||
+      x.accuracy !== y.accuracy ||
+      x.dataStatus !== y.dataStatus ||
+      x.source !== y.source ||
+      x.sourceTimestamp !== y.sourceTimestamp ||
+      x.reason !== y.reason
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function parseFormattedIdNumber(formatted: string): number | null {
+  if (!formatted || formatted === '—' || formatted === 'BELUM TERUKUR') return null;
+  // Values inside CandidateRow were formatted strictly by Intl.NumberFormat('id-ID')
+  const cleaned = formatted.replace(/%/g, '').replace(/\s*\(n=.*\)$/, '').trim();
+  if (!/^-?\d{1,3}(\.\d{3})*(,\d+)?$|^-?\d+(,\d+)?$/.test(cleaned)) {
+    return null;
+  }
+  const parsed = Number(cleaned.replace(/\./g, '').replace(',', '.'));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function compareValueDirection(oldVal: string, newVal: string): ChangeDirection {
+  const a = parseFormattedIdNumber(oldVal);
+  const b = parseFormattedIdNumber(newVal);
+  if (a !== null && b !== null) {
+    if (b > a) return 'up';
+    if (b < a) return 'down';
+  }
+  return 'neutral';
+}
+
+export function computeDirectionalChanges(
+  previous: CandidateRow[],
+  next: CandidateRow[]
+): { cellChanges: CellChangeMap; rowChanges: RowChangeMap } {
+  const prevMap = new Map(previous.map((r) => [r.ticker, r]));
+  const cellChanges: CellChangeMap = {};
+  const rowChanges: RowChangeMap = {};
+
+  next.forEach((row) => {
+    const old = prevMap.get(row.ticker);
+    if (!old) {
+      cellChanges[row.ticker] = { ticker: 'new' };
+      rowChanges[row.ticker] = 'new';
+      return;
+    }
+
+    const rowCells: Partial<Record<CandidateColumnKey, ChangeDirection>> = {};
+
+    if (old.rank !== row.rank) {
+      const dir: Exclude<ChangeDirection, 'neutral'> = row.rank < old.rank ? 'up' : 'down';
+      rowCells.ticker = dir;
+      rowChanges[row.ticker] = dir;
+    } else if (old.trend !== row.trend) {
+      if (row.trend === 'NAIK') {
+        rowCells.ticker = 'up';
+        rowChanges[row.ticker] = 'up';
+      } else if (row.trend === 'TURUN') {
+        rowCells.ticker = 'down';
+        rowChanges[row.ticker] = 'down';
+      } else if (row.trend === 'NEW') {
+        rowCells.ticker = 'new';
+        rowChanges[row.ticker] = 'new';
+      } else {
+        rowCells.ticker = 'neutral';
+      }
+    }
+
+    if (old.buyPrice !== row.buyPrice) {
+      rowCells.buyPrice = compareValueDirection(old.buyPrice, row.buyPrice);
+    }
+    if (old.buyLot !== row.buyLot) {
+      rowCells.buyLot = compareValueDirection(old.buyLot, row.buyLot);
+    }
+    if (old.sellPrice !== row.sellPrice) {
+      rowCells.sellPrice = compareValueDirection(old.sellPrice, row.sellPrice);
+    }
+    if (old.sellLot !== row.sellLot) {
+      rowCells.sellLot = compareValueDirection(old.sellLot, row.sellLot);
+    }
+    if (old.accuracy !== row.accuracy) {
+      rowCells.accuracy = compareValueDirection(old.accuracy, row.accuracy);
+    }
+
+    if (Object.keys(rowCells).length > 0) {
+      cellChanges[row.ticker] = rowCells;
+      if (!rowChanges[row.ticker]) {
+        const priceDir =
+          rowCells.buyPrice === 'up' || rowCells.sellPrice === 'up'
+            ? 'up'
+            : rowCells.buyPrice === 'down' || rowCells.sellPrice === 'down'
+              ? 'down'
+              : null;
+        if (priceDir) {
+          rowChanges[row.ticker] = priceDir;
+        }
+      }
+    }
+  });
+
+  return { cellChanges, rowChanges };
+}

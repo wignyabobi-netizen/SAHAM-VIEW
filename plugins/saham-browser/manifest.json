@@ -1,0 +1,8 @@
+{
+  "id": "saham-browser",
+  "name": "SAHAM Browser Integration",
+  "description": "Browser integration for SAHAM-Intelligence dashboard",
+  "version": "1.0.0",
+  "main": "init.js",
+  "permissions": ["commands", "network"]
+}

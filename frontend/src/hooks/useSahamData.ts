@@ -1,0 +1,676 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  areCandidatesEqual,
+  areMetaEqual,
+  computeDirectionalChanges,
+  EMPTY_META,
+  normalizeCandidate,
+  normalizeMeta,
+  normalizeSnapshotRows,
+} from '../data/normalizers';
+import type {
+  CandidateRow,
+  CellChangeMap,
+  EndpointHealth,
+  RawCandidateInput,
+  RawStatusMeta,
+  RowChangeMap,
+  SnapshotPayload,
+  StatusMeta,
+} from '../types/ranking';
+
+const ANIMATION_CLEAR_MS = 720;
+const INITIAL_RETRY_MS = 2000;
+const MAX_RETRY_MS = 30000;
+
+interface FetchResult {
+  ok: boolean;
+  health: EndpointHealth;
+  data: unknown;
+  error: string | null;
+}
+
+export function extractCanonicalCandidates(payload: unknown): RawCandidateInput[] | null {
+  if (Array.isArray(payload)) {
+    return payload as RawCandidateInput[];
+  }
+  if (!payload || typeof payload !== 'object') return null;
+  const record = payload as Record<string, unknown>;
+  // Prioritize canonical "ranking" key before legacy aliases
+  if (Array.isArray(record.ranking)) return record.ranking as RawCandidateInput[];
+  if (Array.isArray(record.rankings)) return record.rankings as RawCandidateInput[];
+  if (Array.isArray(record.candidates)) return record.candidates as RawCandidateInput[];
+  if (Array.isArray(record.items)) return record.items as RawCandidateInput[];
+  if (Array.isArray(record.data)) return record.data as RawCandidateInput[];
+  return null;
+}
+
+function extractSingleCandidate(payload: unknown): RawCandidateInput | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const record = payload as Record<string, unknown>;
+  if (record.candidate && typeof record.candidate === 'object' && !Array.isArray(record.candidate)) {
+    return record.candidate as RawCandidateInput;
+  }
+  if (record.data && typeof record.data === 'object' && !Array.isArray(record.data)) {
+    return record.data as RawCandidateInput;
+  }
+  if ('symbol' in record || 'ticker' in record) {
+    return record as RawCandidateInput;
+  }
+  return null;
+}
+
+function extractMeta(payload: unknown): RawStatusMeta | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const record = payload as Record<string, unknown>;
+  if (record.meta && typeof record.meta === 'object' && !Array.isArray(record.meta)) {
+    return record.meta as RawStatusMeta;
+  }
+  if (record.data && typeof record.data === 'object' && !Array.isArray(record.data)) {
+    return record.data as RawStatusMeta;
+  }
+  const hasStatusKey =
+    'supervisor_status' in record ||
+    'runtime_status' in record ||
+    'status' in record ||
+    'market_status' in record ||
+    'market' in record ||
+    'data_status' in record ||
+    'ranking_updated_at' in record ||
+    'source_timestamp' in record ||
+    'last_update' in record ||
+    'timestamp' in record ||
+    'active_candidates' in record ||
+    'data_source_status' in record ||
+    'source' in record ||
+    'revision' in record ||
+    'ranking_revision' in record;
+  return hasStatusKey ? (record as RawStatusMeta) : null;
+}
+
+function parseRevision(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    return Number(value.trim());
+  }
+  return null;
+}
+
+async function fetchJsonEndpoint(url: string, signal: AbortSignal): Promise<FetchResult> {
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+      signal,
+    });
+    if (!response.ok) {
+      return {
+        ok: false,
+        health: 'ERROR',
+        data: null,
+        error: `HTTP ${response.status} pada ${url}`,
+      };
+    }
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.toLowerCase().includes('application/json')) {
+      return {
+        ok: false,
+        health: 'ERROR',
+        data: null,
+        error: `Respons bukan JSON pada ${url}`,
+      };
+    }
+    const data = (await response.json()) as unknown;
+    return { ok: true, health: 'OK', data, error: null };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return { ok: false, health: 'IDLE', data: null, error: null };
+    }
+    return {
+      ok: false,
+      health: 'UNREACHABLE',
+      data: null,
+      error: `Tidak dapat menjangkau ${url}`,
+    };
+  }
+}
+
+export interface SnapshotStats {
+  totalReceived: number;
+  verifiedCount: number;
+  rejectedCount: number;
+}
+
+export function useSahamData() {
+  const [meta, setMeta] = useState<StatusMeta>({
+    ...EMPTY_META,
+    streamConnectionStatus: 'CONNECTING',
+  });
+  const [candidates, setCandidates] = useState<CandidateRow[]>([]);
+  const [stats, setStats] = useState<SnapshotStats>({
+    totalReceived: 0,
+    verifiedCount: 0,
+    rejectedCount: 0,
+  });
+  const [cellChanges, setCellChanges] = useState<CellChangeMap>({});
+  const [rowChanges, setRowChanges] = useState<RowChangeMap>({});
+
+  const metaRef = useRef<StatusMeta>(meta);
+  const candidatesRef = useRef<CandidateRow[]>(candidates);
+  const statsRef = useRef<SnapshotStats>(stats);
+  const mountedRef = useRef<boolean>(true);
+  const flashTimerRef = useRef<number | null>(null);
+  const retryTimerRef = useRef<number | null>(null);
+  const retryDelayRef = useRef<number>(INITIAL_RETRY_MS);
+  const eventSourceRef = useRef<EventSource | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const baseUrlRef = useRef<string>('');
+  const manuallyDisconnectedRef = useRef<boolean>(false);
+  const lastEventIdRef = useRef<string>('');
+  const hasStreamOpenedOnceRef = useRef<boolean>(false);
+  const backendReachableRef = useRef<boolean>(false);
+  const fetchedDetailsRef = useRef<Set<string>>(new Set());
+
+  const updateMeta = useCallback((updater: (prev: StatusMeta) => StatusMeta) => {
+    const next = updater(metaRef.current);
+    if (areMetaEqual(metaRef.current, next)) return;
+    metaRef.current = next;
+    if (mountedRef.current) setMeta(next);
+  }, []);
+
+  const clearFlashTimer = () => {
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+  };
+
+  const clearRetryTimer = () => {
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  };
+
+  const triggerDirectionalAnimation = useCallback(
+    (nextCellChanges: CellChangeMap, nextRowChanges: RowChangeMap) => {
+      if (Object.keys(nextCellChanges).length === 0 && Object.keys(nextRowChanges).length === 0) {
+        return;
+      }
+      clearFlashTimer();
+      if (!mountedRef.current) return;
+      setCellChanges(nextCellChanges);
+      setRowChanges(nextRowChanges);
+      flashTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setCellChanges({});
+          setRowChanges({});
+        }
+        flashTimerRef.current = null;
+      }, ANIMATION_CLEAR_MS);
+    },
+    []
+  );
+
+  const setStatus = useCallback(
+    (patch: RawStatusMeta) => {
+      if (!patch || typeof patch !== 'object') return;
+      updateMeta((prev) => normalizeMeta(prev, patch));
+    },
+    [updateMeta]
+  );
+
+  const markInvalidPayload = useCallback(
+    (reason: string) => {
+      updateMeta((prev) => ({
+        ...prev,
+        dataStatus: candidatesRef.current.length > 0 ? 'STALE' : 'UNAVAILABLE',
+        lastError: reason,
+      }));
+    },
+    [updateMeta]
+  );
+
+  const applySnapshot = useCallback(
+    (rows: RawCandidateInput[]) => {
+      if (!Array.isArray(rows)) {
+        markInvalidPayload('Format daftar ranking bukan array.');
+        return;
+      }
+
+      const result = normalizeSnapshotRows(rows);
+      const nextStats: SnapshotStats = {
+        totalReceived: result.totalReceived,
+        verifiedCount: result.verifiedCount,
+        rejectedCount: result.rejectedCount,
+      };
+      statsRef.current = nextStats;
+      if (mountedRef.current) setStats(nextStats);
+
+      const changed = !areCandidatesEqual(candidatesRef.current, result.rows);
+      if (changed) {
+        const { cellChanges: nextCells, rowChanges: nextRows } = computeDirectionalChanges(
+          candidatesRef.current,
+          result.rows
+        );
+        candidatesRef.current = result.rows;
+        if (mountedRef.current) setCandidates(result.rows);
+        triggerDirectionalAnimation(nextCells, nextRows);
+      }
+    },
+    [markInvalidPayload, triggerDirectionalAnimation]
+  );
+
+  const isOlderRevision = useCallback((incomingRev: number | null): boolean => {
+    if (incomingRev === null) return false;
+    const currentRev = metaRef.current.revision;
+    if (currentRev === null) return false;
+    return incomingRev < currentRev;
+  }, []);
+
+  const applyPayload = useCallback(
+    (payload: SnapshotPayload, eventId?: string) => {
+      if (!payload || typeof payload !== 'object') {
+        markInvalidPayload('Payload snapshot tidak valid.');
+        return;
+      }
+
+      const record = payload as Record<string, unknown>;
+      const incomingRev =
+        parseRevision(record.revision) ??
+        parseRevision(payload.meta?.ranking_revision) ??
+        parseRevision(payload.meta?.revision) ??
+        parseRevision(eventId);
+
+      if (isOlderRevision(incomingRev)) {
+        return;
+      }
+
+      const rows = extractCanonicalCandidates(payload);
+      if (rows === null) {
+        // Allow meta-only updates cleanly; flag invalid only if neither meta nor ranking exists
+        if (!payload.meta) {
+          markInvalidPayload('Payload tidak memiliki array ranking maupun metadata status.');
+          return;
+        }
+      } else {
+        applySnapshot(rows);
+      }
+
+      if (payload.meta) {
+        setStatus({
+          ...payload.meta,
+          ...(incomingRev !== null ? { ranking_revision: incomingRev } : {}),
+        });
+      } else if (incomingRev !== null) {
+        updateMeta((prev) => ({ ...prev, revision: incomingRev }));
+      }
+    },
+    [applySnapshot, isOlderRevision, markInvalidPayload, setStatus, updateMeta]
+  );
+
+  const loadSymbolDetail = useCallback(async (symbol: string) => {
+    const upper = symbol.trim().toUpperCase();
+    if (!upper || !backendReachableRef.current || fetchedDetailsRef.current.has(upper)) {
+      return;
+    }
+
+    const existing = candidatesRef.current.find((r) => r.ticker === upper);
+    if (existing?.reason) {
+      fetchedDetailsRef.current.add(upper);
+      return;
+    }
+
+    fetchedDetailsRef.current.add(upper);
+    const controller = new AbortController();
+    const res = await fetchJsonEndpoint(
+      `${baseUrlRef.current}/api/ranking/${encodeURIComponent(upper)}`,
+      controller.signal
+    );
+    if (!res.ok) return;
+
+    const detail = extractSingleCandidate(res.data);
+    if (!detail) return;
+
+    const currentRows = candidatesRef.current;
+    const idx = currentRows.findIndex((r) => r.ticker === upper);
+    if (idx < 0) return;
+
+    // Validate detail strictly before merging; never inject unverified data
+    const normalizedDetail = normalizeCandidate(detail, currentRows[idx].rank);
+    if (!normalizedDetail) return;
+
+    const merged: CandidateRow = {
+      ...currentRows[idx],
+      reason: normalizedDetail.reason ?? currentRows[idx].reason,
+      source: normalizedDetail.source ?? currentRows[idx].source,
+      sourceTimestamp: normalizedDetail.sourceTimestamp ?? currentRows[idx].sourceTimestamp,
+      fetchTimestamp: normalizedDetail.fetchTimestamp ?? currentRows[idx].fetchTimestamp,
+    };
+
+    const nextRows = currentRows.map((row, i) => (i === idx ? merged : row));
+    candidatesRef.current = nextRows;
+    if (mountedRef.current) setCandidates(nextRows);
+  }, []);
+
+  const reset = useCallback(() => {
+    clearFlashTimer();
+    lastEventIdRef.current = '';
+    fetchedDetailsRef.current.clear();
+    statsRef.current = { totalReceived: 0, verifiedCount: 0, rejectedCount: 0 };
+    metaRef.current = { ...EMPTY_META };
+    candidatesRef.current = [];
+    if (mountedRef.current) {
+      setCellChanges({});
+      setRowChanges({});
+      setStats(statsRef.current);
+      setMeta({ ...EMPTY_META });
+      setCandidates([]);
+    }
+  }, []);
+
+  const closeEventSource = useCallback(() => {
+    if (eventSourceRef.current) {
+      eventSourceRef.current.close();
+      eventSourceRef.current = null;
+    }
+  }, []);
+
+  const disconnect = useCallback(() => {
+    manuallyDisconnectedRef.current = true;
+    clearRetryTimer();
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    closeEventSource();
+    updateMeta((prev) => ({
+      ...prev,
+      streamConnectionStatus: 'DISCONNECTED',
+    }));
+  }, [closeEventSource, updateMeta]);
+
+  const fetchSnapshot = useCallback(
+    async (baseUrl: string): Promise<boolean> => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      const [rankingRes, systemRes, marketRes, healthRes] = await Promise.all([
+        fetchJsonEndpoint(`${baseUrl}/api/ranking`, controller.signal),
+        fetchJsonEndpoint(`${baseUrl}/api/system/status`, controller.signal),
+        fetchJsonEndpoint(`${baseUrl}/api/market/status`, controller.signal),
+        fetchJsonEndpoint(`${baseUrl}/health`, controller.signal),
+      ]);
+
+      if (controller.signal.aborted || !mountedRef.current) return false;
+
+      const anyReachable = rankingRes.ok || systemRes.ok || marketRes.ok || healthRes.ok;
+      backendReachableRef.current = anyReachable;
+
+      const endpointStatus = {
+        ranking: rankingRes.health,
+        system: systemRes.health,
+        market: marketRes.health,
+        health: healthRes.health,
+      };
+
+      const firstError =
+        (!rankingRes.ok ? rankingRes.error : null) ||
+        (!systemRes.ok ? systemRes.error : null) ||
+        (!marketRes.ok ? marketRes.error : null) ||
+        (!healthRes.ok ? healthRes.error : null);
+
+      updateMeta((prev) => ({
+        ...prev,
+        endpointStatus,
+        lastError: firstError,
+      }));
+
+      if (!anyReachable) {
+        updateMeta((prev) => ({
+          ...prev,
+          streamConnectionStatus: 'OFFLINE',
+          dataStatus: candidatesRef.current.length > 0 ? 'STALE' : 'UNAVAILABLE',
+        }));
+        return false;
+      }
+
+      if (systemRes.ok) {
+        const sysMeta = extractMeta(systemRes.data);
+        if (sysMeta) setStatus(sysMeta);
+      }
+
+      if (marketRes.ok) {
+        const mktMeta = extractMeta(marketRes.data);
+        if (mktMeta) setStatus(mktMeta);
+      }
+
+      if (rankingRes.ok) {
+        const rows = extractCanonicalCandidates(rankingRes.data);
+        const embeddedMeta = extractMeta(rankingRes.data);
+        if (rows === null) {
+          markInvalidPayload('Respons /api/ranking tidak mengandung array ranking.');
+        } else {
+          const incomingRev =
+            parseRevision((rankingRes.data as Record<string, unknown> | null)?.revision) ??
+            parseRevision(embeddedMeta?.ranking_revision) ??
+            parseRevision(embeddedMeta?.revision);
+
+          if (!isOlderRevision(incomingRev)) {
+            applySnapshot(rows);
+            if (embeddedMeta) {
+              setStatus({
+                ...embeddedMeta,
+                ...(incomingRev !== null ? { ranking_revision: incomingRev } : {}),
+              });
+            } else if (incomingRev !== null) {
+              updateMeta((prev) => ({ ...prev, revision: incomingRev }));
+            }
+          }
+        }
+      } else {
+        // Ranking endpoint specifically failed; keep supervisor/market statuses intact
+        updateMeta((prev) => ({
+          ...prev,
+          dataStatus: candidatesRef.current.length > 0 ? 'STALE' : 'UNAVAILABLE',
+        }));
+      }
+
+      return true;
+    },
+    [applySnapshot, isOlderRevision, markInvalidPayload, setStatus, updateMeta]
+  );
+
+  const scheduleReconnectRef = useRef<(baseUrl: string) => void>(() => {});
+
+  const openStream = useCallback(
+    (baseUrl: string) => {
+      if (typeof EventSource === 'undefined' || manuallyDisconnectedRef.current || !mountedRef.current) {
+        return;
+      }
+      if (eventSourceRef.current) {
+        return;
+      }
+
+      updateMeta((prev) => ({
+        ...prev,
+        streamConnectionStatus: hasStreamOpenedOnceRef.current ? 'RECONNECTING' : 'CONNECTING',
+      }));
+
+      const streamUrl = `${baseUrl}/api/ranking/stream`;
+      const es = new EventSource(streamUrl);
+      eventSourceRef.current = es;
+
+      const handleOpen = () => {
+        if (!mountedRef.current || eventSourceRef.current !== es) return;
+        retryDelayRef.current = INITIAL_RETRY_MS;
+        updateMeta((prev) => ({
+          ...prev,
+          streamConnectionStatus: 'CONNECTED',
+        }));
+        if (hasStreamOpenedOnceRef.current) {
+          // Resync full snapshot after reconnect to avoid gaps or stale state
+          void fetchSnapshot(baseUrl);
+        }
+        hasStreamOpenedOnceRef.current = true;
+      };
+
+      const handleRankingEvent = (event: Event) => {
+        const msg = event as MessageEvent<string>;
+        if (msg.lastEventId) {
+          if (msg.lastEventId === lastEventIdRef.current) return;
+          lastEventIdRef.current = msg.lastEventId;
+        }
+        try {
+          const parsed = JSON.parse(msg.data) as unknown;
+          if (Array.isArray(parsed)) {
+            const incomingRev = parseRevision(msg.lastEventId);
+            if (!isOlderRevision(incomingRev)) {
+              applySnapshot(parsed as RawCandidateInput[]);
+              if (incomingRev !== null) {
+                updateMeta((prev) => ({ ...prev, revision: incomingRev }));
+              }
+            }
+          } else if (parsed && typeof parsed === 'object') {
+            applyPayload(parsed as SnapshotPayload, msg.lastEventId);
+          } else {
+            markInvalidPayload('Frame SSE tidak berbentuk objek atau array JSON.');
+          }
+        } catch {
+          markInvalidPayload('Frame SSE gagal diparse sebagai JSON.');
+        }
+      };
+
+      const handleStatusEvent = (event: Event) => {
+        const msg = event as MessageEvent<string>;
+        if (msg.lastEventId) {
+          if (msg.lastEventId === lastEventIdRef.current) return;
+          lastEventIdRef.current = msg.lastEventId;
+        }
+        try {
+          const parsed = JSON.parse(msg.data) as unknown;
+          const statusPatch = extractMeta(parsed);
+          if (statusPatch) setStatus(statusPatch);
+        } catch {
+          markInvalidPayload('Frame status SSE gagal diparse sebagai JSON.');
+        }
+      };
+
+      const handleError = () => {
+        if (!mountedRef.current || eventSourceRef.current !== es) return;
+
+        // Never alter supervisorStatus on SSE interruption!
+        // Only downgrade LIVE_VERIFIED -> STALE when stream loses connection.
+        updateMeta((prev) => ({
+          ...prev,
+          dataStatus: prev.dataStatus === 'LIVE_VERIFIED' ? 'STALE' : prev.dataStatus,
+          streamConnectionStatus:
+            es.readyState === EventSource.CLOSED ? 'DISCONNECTED' : 'RECONNECTING',
+        }));
+
+        // Let native EventSource auto-reconnect when readyState === CONNECTING.
+        // Only intervene when the browser permanently closed the stream.
+        if (es.readyState === EventSource.CLOSED) {
+          es.removeEventListener('open', handleOpen);
+          es.removeEventListener('message', handleRankingEvent);
+          es.removeEventListener('ranking', handleRankingEvent);
+          es.removeEventListener('update', handleRankingEvent);
+          es.removeEventListener('status', handleStatusEvent);
+          es.removeEventListener('error', handleError);
+          eventSourceRef.current = null;
+          scheduleReconnectRef.current(baseUrl);
+        }
+      };
+
+      es.addEventListener('open', handleOpen);
+      es.addEventListener('message', handleRankingEvent);
+      es.addEventListener('ranking', handleRankingEvent);
+      es.addEventListener('update', handleRankingEvent);
+      es.addEventListener('status', handleStatusEvent);
+      es.addEventListener('error', handleError);
+    },
+    [applyPayload, applySnapshot, fetchSnapshot, isOlderRevision, markInvalidPayload, setStatus, updateMeta]
+  );
+
+  const connect = useCallback(
+    async (customBaseUrl = '') => {
+      clearRetryTimer();
+      const normalizedBase = customBaseUrl.replace(/\/+$/, '');
+      baseUrlRef.current = normalizedBase;
+      manuallyDisconnectedRef.current = false;
+
+      const reachable = await fetchSnapshot(normalizedBase);
+      if (manuallyDisconnectedRef.current || !mountedRef.current) return;
+
+      if (!reachable) {
+        scheduleReconnectRef.current(normalizedBase);
+        return;
+      }
+
+      retryDelayRef.current = INITIAL_RETRY_MS;
+      openStream(normalizedBase);
+    },
+    [fetchSnapshot, openStream]
+  );
+
+  useEffect(() => {
+    scheduleReconnectRef.current = (baseUrl: string) => {
+      if (manuallyDisconnectedRef.current || !mountedRef.current) return;
+      clearRetryTimer();
+      const delay = retryDelayRef.current;
+      retryDelayRef.current = Math.min(delay * 2, MAX_RETRY_MS);
+      retryTimerRef.current = window.setTimeout(() => {
+        retryTimerRef.current = null;
+        void connect(baseUrl);
+      }, delay);
+    };
+  }, [connect]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    window.SahamIntelligence = {
+      setStatus,
+      applySnapshot,
+      update: applyPayload,
+      connect: (baseUrl?: string) => {
+        void connect(baseUrl ?? '');
+      },
+      disconnect,
+      getState: () => ({
+        meta: { ...metaRef.current },
+        candidates: candidatesRef.current.map((row) => ({ ...row })),
+        stats: { ...statsRef.current },
+      }),
+      reset,
+    };
+
+    void connect(baseUrlRef.current);
+
+    return () => {
+      mountedRef.current = false;
+      manuallyDisconnectedRef.current = true;
+      clearRetryTimer();
+      clearFlashTimer();
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+      closeEventSource();
+      delete window.SahamIntelligence;
+    };
+  }, [applyPayload, applySnapshot, closeEventSource, connect, disconnect, reset, setStatus]);
+
+  return {
+    meta,
+    candidates,
+    stats,
+    cellChanges,
+    rowChanges,
+    loadSymbolDetail,
+  };
+}

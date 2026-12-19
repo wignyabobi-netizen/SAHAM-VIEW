@@ -1,0 +1,10 @@
+id = "saham-intelligence"
+name = "SAHAM-INTELLIGENCE"
+version = "1.0.0"
+contract = "1.22"
+entry = "init.js"
+description = "Stock intelligence panel for Indonesian market analysis"
+capabilities = []
+
+[[stores]]
+name = "sahamState"

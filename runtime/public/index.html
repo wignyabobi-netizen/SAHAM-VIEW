@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SAHAM-INTELLIGENCE | Ranking Saham Indonesia</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #0a0a0a 0%, #1a1a1a 100%);
+            color: #e0e0e0;
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .container { max-width: 900px; margin: 0 auto; }
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+            padding: 20px;
+            background: linear-gradient(135deg, #1a1a1a 0%, #252525 100%);
+            border-radius: 12px;
+            border: 1px solid #3a3a3a;
+        }
+        .header h1 {
+            color: #FF7A1A;
+            font-size: 24px;
+            margin-bottom: 8px;
+        }
+        .header p { color: #888; font-size: 14px; }
+        
+        .status-card {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 12px;
+            margin-bottom: 20px;
+        }
+        .status-item {
+            background: linear-gradient(135deg, #1a1a1a 0%, #252525 100%);
+            padding: 16px;
+            border-radius: 8px;
+            border: 1px solid #3a3a3a;
+            text-align: center;
+        }
+        .status-item .label {
+            font-size: 11px;
+            color: #666;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+        .status-item .value {
+            font-size: 18px;
+            font-weight: 600;
+            margin-top: 4px;
+        }
+        .status-item.open .value { color: #22c55e; }
+        .status-item.stopped .value { color: #ef4444; }
+        .status-item.closed .value { color: #eab308; }
+        .status-item.live .value { color: #22c55e; }
+        .status-item.historical .value { color: #6b7280; }
+        
+        .table-container {
+            background: #1a1a1a;
+            border-radius: 8px;
+            border: 1px solid #3a3a3a;
+            overflow: hidden;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        th, td {
+            padding: 12px 16px;
+            text-align: left;
+            border-bottom: 1px solid #2a2a2a;
+        }
+        th {
+            background: linear-gradient(135deg, #252525 0%, #1a1a1a 100%);
+            color: #fff;
+            font-weight: 600;
+            font-size: 13px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        tr:nth-child(even) { background: #1a1a1a; }
+        tr:hover { background: #2a2a2a; }
+        
+        .saham { font-weight: 600; color: #FF7A1A; }
+        .accuracy-high { color: #22c55e; }
+        .accuracy-pending { color: #eab308; }
+        .accuracy-low { color: #ef4444; }
+        
+        .refresh-info {
+            text-align: center;
+            margin-top: 16px;
+            color: #666;
+            font-size: 12px;
+        }
+        .stale-badge {
+            display: inline-block;
+            padding: 2px 8px;
+            background: #ef4444;
+            border-radius: 4px;
+            font-size: 11px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>📊 SAHAM-INTELLIGENCE</h1>
+            <p>Ranking Saham Terbaik Indonesia</p>
+        </div>
+        
+        <div class="status-card">
+            <div class="status-item" id="saham-status">
+                <div class="label">Status Sistem</div>
+                <div class="value" id="sistem-value">STOPPED</div>
+            </div>
+            <div class="status-item closed" id="market-status">
+                <div class="label">Market</div>
+                <div class="value" id="market-value">CLOSED</div>
+            </div>
+            <div class="status-item" id="data-status">
+                <div class="label">Data</div>
+                <div class="value" id="data-value">HISTORICAL</div>
+            </div>
+        </div>
+        
+        <div class="table-container">
+            <table>
+                <thead>
+                    <tr>
+                        <th>SAHAM</th>
+                        <th style="text-align: right;">HARGA BELI</th>
+                        <th style="text-align: center;">LOT BELI</th>
+                        <th style="text-align: right;">HARGA JUAL</th>
+                        <th style="text-align: center;">LOT JUAL</th>
+                        <th style="text-align: center;">AKURAT</th>
+                    </tr>
+                </thead>
+                <tbody id="ranking-body">
+                    <tr>
+                        <td colspan="6" style="text-align: center; padding: 40px;">
+                            Memuat data...
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        
+        <div class="refresh-info">
+            <span id="timestamp">Update: —</span>
+            <span id="stale-badge" style="display: none;">STALE</span>
+        </div>
+    </div>
+
+    <script>
+        async function fetchRankings() {
+            try {
+                const response = await fetch('/api/rankings');
+                const data = await response.json();
+                renderRankings(data);
+            } catch (e) {
+                document.getElementById('ranking-body').innerHTML = 
+                    '<tr><td colspan="6" style="text-align:center;padding:40px;color:#ef4444">Gagal memuat data</td></tr>';
+            }
+        }
+
+        async function fetchMarketStatus() {
+            try {
+                const response = await fetch('/api/market-status');
+                const data = await response.json();
+                renderMarketStatus(data);
+            }
+        }
+
+        function renderRankings(data) {
+            const tbody = document.getElementById('ranking-body');
+            const supervisorStatus = data.supervisor_status || 'STOPPED';
+            
+            // Update system status
+            const sistemEl = document.getElementById('sistem-value');
+            sistemEl.textContent = supervisorStatus;
+            sistemEl.className = 'value ' + (supervisorStatus === 'RUNNING' ? 'open' : 'stopped');
+            document.getElementById('saham-status').className = 'status-item ' + (supervisorStatus === 'RUNNING' ? 'open' : 'stopped');
+            
+            if (data.rankings.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:40px;color:#6b7280">Belum ada kandidat yang memenuhi kriteria</td></tr>';
+                return;
+            }
+
+            tbody.innerHTML = data.rankings.map(r => {
+                const accuracyClass = r.accuracy.includes('100%') ? 'accuracy-high' : 
+                                     (r.accuracy === 'BELUM TERUKAR' ? 'accuracy-pending' : 'accuracy-low');
+                return `
+                    <tr>
+                        <td class="saham">${r.symbol}</td>
+                        <td style="text-align: right;">${r.buy_price_formatted}</td>
+                        <td style="text-align: center;">${r.lot_buy}</td>
+                        <td style="text-align: right;">${r.sell_price_formatted}</td>
+                        <td style="text-align: center;">${r.lot_sell}</td>
+                        <td style="text-align: center;" class="${accuracyClass}">${r.accuracy}</td>
+                    </tr>
+                `;
+            }).join('');
+
+            // Update timestamp
+            document.getElementById('timestamp').textContent = 'Update: ' + new Date().toLocaleString('id-ID');
+            
+            // Show stale badge if STOPPED
+            if (supervisorStatus === 'STOPPED') {
+                document.getElementById('stale-badge').style.display = 'inline-block';
+            } else {
+                document.getElementById('stale-badge').style.display = 'none';
+            }
+        }
+
+        function renderMarketStatus(data) {
+            const marketEl = document.getElementById('market-value');
+            const dataEl = document.getElementById('data-value');
+            
+            marketEl.textContent = data.status;
+            marketEl.className = 'value ' + data.status.toLowerCase();
+            document.getElementById('market-status').className = 'status-item ' + data.status.toLowerCase();
+            
+            dataEl.textContent = data.is_historical ? 'HISTORICAL' : 'LIVE';
+            dataEl.className = 'value ' + (data.is_historical ? 'historical' : 'live');
+        }
+
+        // Initial load
+        fetchRankings();
+        fetchMarketStatus();
+        
+        // Auto-refresh every 30 seconds
+        setInterval(fetchRankings, 30000);
+        setInterval(fetchMarketStatus, 60000);
+    </script>
+</body>
+</html>

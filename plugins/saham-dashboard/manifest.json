@@ -1,0 +1,15 @@
+{
+    "id": "saham-dashboard",
+    "name": "SAHAM Dashboard",
+    "description": "Stock ranking dashboard for OpenCode Browser integration",
+    "version": "1.0.0",
+    "main": "init.js",
+    "permissions": ["commands", "network"],
+    "ui": {
+        "position": "right",
+        "title": "SAHAM Dashboard"
+    },
+    "dependencies": {
+        "express": "^4.21.0"
+    }
+}

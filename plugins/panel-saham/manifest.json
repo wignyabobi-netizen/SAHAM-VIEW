@@ -1,0 +1,15 @@
+{
+    "id": "saham-intelligence-panel",
+    "name": "SAHAM-INTELLIGENCE Panel",
+    "description": "Stock intelligence panel for Indonesian market analysis",
+    "version": "1.0.0",
+    "main": "init.js",
+    "permissions": ["layout", "commands", "sessions"],
+    "ui": {
+        "position": "right",
+        "title": "SAHAM-INTELLIGENCE"
+    },
+    "dependencies": {
+        "better-sqlite3": "^11.2.0"
+    }
+}

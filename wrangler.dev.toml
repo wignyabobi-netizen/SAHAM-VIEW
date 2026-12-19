@@ -1,0 +1,29 @@
+# Local development configuration for SAHAM-VIEW
+# Copy secrets to this environment before running wrangler dev
+
+name = "saham-view"
+compatibility_date = "2024-01-01"
+main = "worker/index.ts"
+
+[vars]
+ENVIRONMENT = "development"
+
+[[kv_namespaces]]
+binding = "SAHAM_KV"
+id = "03f312ce9c05484e9e12fa751e2fb5f6"
+
+# For local development, secrets can be set via environment variables:
+# export ACCESS_LINK_TOKEN="dev-token"
+# export SESSION_SIGNING_SECRET="dev-signing-secret-key-at-least-32-chars"
+# export INGEST_API_SECRET="dev-ingest-secret-key-at-least-32-chars"
+
+[secrets]
+ACCESS_LINK_TOKEN = "dev-token-placeholder"
+SESSION_SIGNING_SECRET = "dev-signing-secret-key-at-least-32-bytes!!!"
+INGEST_API_SECRET = "dev-ingest-secret-key-at-least-32-bytes!!!"
+
+[assets]
+directory = "./dist"
+run_worker_first = true
+
+type = "javascript"
