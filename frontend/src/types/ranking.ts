@@ -5,7 +5,8 @@ export type SupervisorStatus =
   | 'STOPPED'
   | 'STANDBY'
   | 'PAUSED'
-  | 'UNKNOWN';
+  | 'UNKNOWN'
+  | 'IDLE';
 
 export type StreamConnectionStatus =
   | 'CONNECTING'
@@ -176,6 +177,12 @@ export interface CandidateRow {
   sourceTimestamp: string;
   fetchTimestamp: string | null;
   reason: string | null;
+}
+
+export interface SnapshotStats {
+  totalReceived: number;
+  verifiedCount: number;
+  rejectedCount: number;
 }
 
 export interface NormalizationResult {

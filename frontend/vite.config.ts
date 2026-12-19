@@ -15,8 +15,8 @@ export default defineConfig({
         if (error) {
           return;
         }
-        const distDir = path.resolve(__dirname, '..', 'dist');
-        const rankingsSource = path.resolve(__dirname, 'public', 'rankings.json');
+        const distDir = path.resolve(import.meta.dirname, '..', 'dist');
+        const rankingsSource = path.resolve(import.meta.dirname, 'public', 'rankings.json');
         const rankingsDest = path.resolve(distDir, 'rankings.json');
         if (fs.existsSync(distDir) && fs.existsSync(rankingsSource)) {
           fs.copyFileSync(rankingsSource, rankingsDest);
@@ -30,8 +30,8 @@ export default defineConfig({
         if (error) {
           return;
         }
-        const distDir = path.resolve(__dirname, '..', 'dist');
-        const srcAssets = path.resolve(__dirname, 'src/assets');
+        const distDir = path.resolve(import.meta.dirname, '..', 'dist');
+        const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
         const distAssets = path.resolve(distDir, 'assets');
         if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
           fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
@@ -45,12 +45,11 @@ export default defineConfig({
   resolve: {
     dedupe: ['react', 'react-dom'],
     alias: {
-      '@': path.resolve(__dirname, '.'),
+      '@': path.resolve(import.meta.dirname, '.'),
     },
   },
   build: {
-    outDir: path.resolve(__dirname, '..', 'dist'),
-    emptyDir: true,
+    outDir: path.resolve(import.meta.dirname, '..', 'dist'),
   },
   server: {
     hmr: process.env.DISABLE_HMR !== 'true',
