@@ -1,9 +1,12 @@
 import type {
   CandidateColumnKey,
   CandidateRow,
+  CellChangeMap,
+  ChangeDirection,
   HighlightMap,
   RawCandidateInput,
   RawStatusInput,
+  RowChangeMap,
   StatusMeta,
   TrendStatus,
 } from '../types/ranking';
@@ -271,6 +274,33 @@ export function areCandidatesEqual(a: CandidateRow[], b: CandidateRow[]): boolea
   return true;
 }
 
+function parseComparableNumber(raw: string): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '—' || trimmed === '-' || trimmed.toUpperCase() === 'BELUM TERUKUR') {
+    return null;
+  }
+  // Support Indonesian formatted decimals (e.g. 9.800,5 -> 9800.5) and standard numbers
+  let normalized = trimmed.replace(/rp/gi, '').replace(/%/g, '').replace(/\s+/g, '');
+  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(normalized)) {
+    normalized = normalized.replace(/\./g, '').replace(',', '.');
+  } else {
+    normalized = normalized.replace(/,/g, '');
+  }
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function compareValueDirection(oldVal: string, newVal: string): ChangeDirection {
+  const a = parseComparableNumber(oldVal);
+  const b = parseComparableNumber(newVal);
+  if (a !== null && b !== null) {
+    if (b > a) return 'up';
+    if (b < a) return 'down';
+  }
+  return 'neutral';
+}
+
 export function computeDiffHighlights(
   previous: CandidateRow[],
   next: CandidateRow[]
@@ -295,4 +325,76 @@ export function computeDiffHighlights(
   });
 
   return diff;
+}
+
+export function computeDirectionalChanges(
+  previous: CandidateRow[],
+  next: CandidateRow[]
+): { cellChanges: CellChangeMap; rowChanges: RowChangeMap } {
+  const prevMap = new Map(previous.map((r) => [r.ticker, r]));
+  const cellChanges: CellChangeMap = {};
+  const rowChanges: RowChangeMap = {};
+
+  next.forEach((row) => {
+    const old = prevMap.get(row.ticker);
+    if (!old) {
+      cellChanges[row.ticker] = { ticker: 'new' };
+      rowChanges[row.ticker] = 'new';
+      return;
+    }
+
+    const rowCells: Partial<Record<CandidateColumnKey, ChangeDirection>> = {};
+
+    if (old.rank !== row.rank) {
+      const dir: Exclude<ChangeDirection, 'neutral'> = row.rank < old.rank ? 'up' : 'down';
+      rowCells.ticker = dir;
+      rowChanges[row.ticker] = dir;
+    } else if (old.trend !== row.trend) {
+      if (row.trend === 'NAIK') {
+        rowCells.ticker = 'up';
+        rowChanges[row.ticker] = 'up';
+      } else if (row.trend === 'TURUN') {
+        rowCells.ticker = 'down';
+        rowChanges[row.ticker] = 'down';
+      } else if (row.trend === 'NEW') {
+        rowCells.ticker = 'new';
+        rowChanges[row.ticker] = 'new';
+      } else {
+        rowCells.ticker = 'neutral';
+      }
+    }
+
+    if (old.buyPrice !== row.buyPrice) {
+      rowCells.buyPrice = compareValueDirection(old.buyPrice, row.buyPrice);
+    }
+    if (old.buyLot !== row.buyLot) {
+      rowCells.buyLot = compareValueDirection(old.buyLot, row.buyLot);
+    }
+    if (old.sellPrice !== row.sellPrice) {
+      rowCells.sellPrice = compareValueDirection(old.sellPrice, row.sellPrice);
+    }
+    if (old.sellLot !== row.sellLot) {
+      rowCells.sellLot = compareValueDirection(old.sellLot, row.sellLot);
+    }
+    if (old.accuracy !== row.accuracy) {
+      rowCells.accuracy = compareValueDirection(old.accuracy, row.accuracy);
+    }
+
+    if (Object.keys(rowCells).length > 0) {
+      cellChanges[row.ticker] = rowCells;
+      if (!rowChanges[row.ticker]) {
+        const priceDir =
+          rowCells.buyPrice === 'up' || rowCells.sellPrice === 'up'
+            ? 'up'
+            : rowCells.buyPrice === 'down' || rowCells.sellPrice === 'down'
+              ? 'down'
+              : null;
+        if (priceDir) {
+          rowChanges[row.ticker] = priceDir;
+        }
+      }
+    }
+  });
+
+  return { cellChanges, rowChanges };
 }

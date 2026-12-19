@@ -1,27 +1,34 @@
-import type { CandidateColumnKey, CandidateRow, HighlightMap, TrendStatus } from '../types/ranking';
+import type {
+  CandidateColumnKey,
+  CandidateRow,
+  CellChangeMap,
+  RowChangeMap,
+  TrendStatus,
+} from '../types/ranking';
 
 interface RankingTableProps {
   rows: CandidateRow[];
-  flashedCells: HighlightMap;
+  cellChanges: CellChangeMap;
+  rowChanges: RowChangeMap;
 }
 
 function renderTrendIndicator(trend: TrendStatus) {
   switch (trend) {
     case 'NAIK':
       return (
-        <span className="text-status-up" aria-label="NAIK">
+        <span className="text-status-up trend-arrow-up" aria-label="NAIK">
           ↑
         </span>
       );
     case 'NEW':
       return (
-        <span className="text-primary" aria-label="NEW">
+        <span className="text-primary trend-arrow-up" aria-label="NEW">
           ↑
         </span>
       );
     case 'TURUN':
       return (
-        <span className="text-status-down" aria-label="TURUN">
+        <span className="text-status-down trend-arrow-down" aria-label="TURUN">
           ↓
         </span>
       );
@@ -40,10 +47,29 @@ function renderTrendIndicator(trend: TrendStatus) {
   }
 }
 
-export function RankingTable({ rows, flashedCells }: RankingTableProps) {
-  const isFlashed = (ticker: string, col: CandidateColumnKey): boolean => {
-    const cols = flashedCells[ticker];
-    return Boolean(cols && cols.includes(col));
+function getRowAnimClass(dir?: 'up' | 'down' | 'new'): string {
+  if (dir === 'up') return 'row-anim-up';
+  if (dir === 'down') return 'row-anim-down';
+  if (dir === 'new') return 'row-anim-new';
+  return '';
+}
+
+function getCellAnimClass(dir?: 'up' | 'down' | 'new' | 'neutral'): string {
+  if (dir === 'up') return 'cell-anim-up';
+  if (dir === 'down') return 'cell-anim-down';
+  if (dir === 'new') return 'cell-anim-new';
+  if (dir === 'neutral') return 'cell-anim-neutral';
+  return '';
+}
+
+export function RankingTable({
+  rows,
+  cellChanges,
+  rowChanges,
+}: RankingTableProps) {
+  const getCellClass = (ticker: string, col: CandidateColumnKey): string => {
+    const dir = cellChanges[ticker]?.[col];
+    return getCellAnimClass(dir);
   };
 
   return (
@@ -116,6 +142,8 @@ export function RankingTable({ rows, flashedCells }: RankingTableProps) {
               rows.map((item, idx) => {
                 const isRemoved = item.trend === 'REMOVED';
                 const isTop = idx === 0 && !isRemoved;
+                const rowDir = rowChanges[item.ticker];
+                const rowAnim = getRowAnimClass(rowDir);
                 const rowBg = isRemoved
                   ? 'bg-background'
                   : isTop
@@ -131,19 +159,21 @@ export function RankingTable({ rows, flashedCells }: RankingTableProps) {
                   <tr
                     key={item.ticker}
                     data-ticker={item.ticker}
-                    className={
+                    data-change={rowDir || undefined}
+                    className={`${
                       isRemoved
                         ? 'bg-background text-on-surface-variant'
                         : isTop
                           ? 'bg-surface-container-low'
                           : 'bg-surface'
-                    }
+                    } ${rowAnim}`}
                   >
                     <td
                       data-col="ticker"
-                      className={`sticky left-0 z-10 ${rowBg} py-sm px-sm sm:px-md font-mono text-mono-md whitespace-nowrap border-r border-outline-variant sm:border-r-0 transition-colors duration-100 ease-out ${
-                        isFlashed(item.ticker, 'ticker') ? 'cell-updated' : ''
-                      }`}
+                      className={`sticky left-0 z-10 ${rowBg} py-sm px-sm sm:px-md font-mono text-mono-md whitespace-nowrap border-r border-outline-variant sm:border-r-0 ${getCellClass(
+                        item.ticker,
+                        'ticker'
+                      )}`}
                     >
                       <div className="inline-flex items-center gap-xs">
                         <span className={tickerClass}>{item.ticker}</span>
@@ -153,45 +183,50 @@ export function RankingTable({ rows, flashedCells }: RankingTableProps) {
 
                     <td
                       data-col="buyPrice"
-                      className={`py-sm px-sm sm:px-md font-mono text-mono-md text-on-surface text-right tabular-nums whitespace-nowrap transition-colors duration-100 ease-out ${
-                        isFlashed(item.ticker, 'buyPrice') ? 'cell-updated' : ''
-                      }`}
+                      className={`py-sm px-sm sm:px-md font-mono text-mono-md text-on-surface text-right tabular-nums whitespace-nowrap ${getCellClass(
+                        item.ticker,
+                        'buyPrice'
+                      )}`}
                     >
                       {item.buyPrice || '—'}
                     </td>
 
                     <td
                       data-col="buyLot"
-                      className={`py-sm px-sm sm:px-md font-mono text-mono-md text-on-surface-variant text-right tabular-nums whitespace-nowrap transition-colors duration-100 ease-out ${
-                        isFlashed(item.ticker, 'buyLot') ? 'cell-updated' : ''
-                      }`}
+                      className={`py-sm px-sm sm:px-md font-mono text-mono-md text-on-surface-variant text-right tabular-nums whitespace-nowrap ${getCellClass(
+                        item.ticker,
+                        'buyLot'
+                      )}`}
                     >
                       {item.buyLot || '—'}
                     </td>
 
                     <td
                       data-col="sellPrice"
-                      className={`py-sm px-sm sm:px-md font-mono text-mono-md text-on-surface text-right tabular-nums whitespace-nowrap transition-colors duration-100 ease-out ${
-                        isFlashed(item.ticker, 'sellPrice') ? 'cell-updated' : ''
-                      }`}
+                      className={`py-sm px-sm sm:px-md font-mono text-mono-md text-on-surface text-right tabular-nums whitespace-nowrap ${getCellClass(
+                        item.ticker,
+                        'sellPrice'
+                      )}`}
                     >
                       {item.sellPrice || '—'}
                     </td>
 
                     <td
                       data-col="sellLot"
-                      className={`py-sm px-sm sm:px-md font-mono text-mono-md text-on-surface-variant text-right tabular-nums whitespace-nowrap transition-colors duration-100 ease-out ${
-                        isFlashed(item.ticker, 'sellLot') ? 'cell-updated' : ''
-                      }`}
+                      className={`py-sm px-sm sm:px-md font-mono text-mono-md text-on-surface-variant text-right tabular-nums whitespace-nowrap ${getCellClass(
+                        item.ticker,
+                        'sellLot'
+                      )}`}
                     >
                       {item.sellLot || '—'}
                     </td>
 
                     <td
                       data-col="accuracy"
-                      className={`py-sm px-sm sm:px-md font-mono text-mono-sm text-on-surface-variant text-right tabular-nums whitespace-nowrap transition-colors duration-100 ease-out ${
-                        isFlashed(item.ticker, 'accuracy') ? 'cell-updated' : ''
-                      }`}
+                      className={`py-sm px-sm sm:px-md font-mono text-mono-sm text-on-surface-variant text-right tabular-nums whitespace-nowrap ${getCellClass(
+                        item.ticker,
+                        'accuracy'
+                      )}`}
                     >
                       {item.accuracy || 'BELUM TERUKUR'}
                     </td>

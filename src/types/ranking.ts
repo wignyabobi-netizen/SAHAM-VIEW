@@ -93,7 +93,11 @@ export interface SnapshotPayload {
   ranking?: RawCandidateInput[];
 }
 
+export type ChangeDirection = 'up' | 'down' | 'new' | 'neutral';
+
 export type HighlightMap = Record<string, CandidateColumnKey[]>;
+export type CellChangeMap = Record<string, Partial<Record<CandidateColumnKey, ChangeDirection>>>;
+export type RowChangeMap = Record<string, Exclude<ChangeDirection, 'neutral'>>;
 
 export interface SahamIntelligenceAPI {
   setStatus: (meta: RawStatusInput) => void;

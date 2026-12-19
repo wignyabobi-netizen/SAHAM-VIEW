@@ -2,16 +2,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   areCandidatesEqual,
   areMetaEqual,
-  computeDiffHighlights,
+  computeDirectionalChanges,
   EMPTY_META,
   normalizeMeta,
   normalizeSnapshotRows,
 } from '../data/normalizers';
 import type {
   CandidateRow,
-  HighlightMap,
+  CellChangeMap,
   RawCandidateInput,
   RawStatusInput,
+  RowChangeMap,
   SnapshotPayload,
   StatusMeta,
 } from '../types/ranking';
@@ -69,10 +70,13 @@ function extractMeta(payload: unknown): RawStatusInput | null {
   return hasStatusKey ? (record as RawStatusInput) : null;
 }
 
+const ANIMATION_CLEAR_MS = 720;
+
 export function useSahamData() {
   const [meta, setMeta] = useState<StatusMeta>({ ...EMPTY_META });
   const [candidates, setCandidates] = useState<CandidateRow[]>([]);
-  const [flashedCells, setFlashedCells] = useState<HighlightMap>({});
+  const [cellChanges, setCellChanges] = useState<CellChangeMap>({});
+  const [rowChanges, setRowChanges] = useState<RowChangeMap>({});
 
   const metaRef = useRef<StatusMeta>(meta);
   const candidatesRef = useRef<CandidateRow[]>(candidates);
@@ -99,15 +103,22 @@ export function useSahamData() {
     }
   };
 
-  const triggerCellFlash = useCallback((diff: HighlightMap) => {
-    if (Object.keys(diff).length === 0) return;
-    clearFlashTimer();
-    setFlashedCells(diff);
-    flashTimerRef.current = window.setTimeout(() => {
-      setFlashedCells({});
-      flashTimerRef.current = null;
-    }, 120);
-  }, []);
+  const triggerDirectionalAnimation = useCallback(
+    (nextCellChanges: CellChangeMap, nextRowChanges: RowChangeMap) => {
+      if (Object.keys(nextCellChanges).length === 0 && Object.keys(nextRowChanges).length === 0) {
+        return;
+      }
+      clearFlashTimer();
+      setCellChanges(nextCellChanges);
+      setRowChanges(nextRowChanges);
+      flashTimerRef.current = window.setTimeout(() => {
+        setCellChanges({});
+        setRowChanges({});
+        flashTimerRef.current = null;
+      }, ANIMATION_CLEAR_MS);
+    },
+    []
+  );
 
   const setStatus = useCallback((patch: RawStatusInput) => {
     if (!patch || typeof patch !== 'object') return;
@@ -124,10 +135,13 @@ export function useSahamData() {
       const changed = !areCandidatesEqual(candidatesRef.current, normalized);
 
       if (changed) {
-        const diff = computeDiffHighlights(candidatesRef.current, normalized);
+        const { cellChanges: nextCells, rowChanges: nextRows } = computeDirectionalChanges(
+          candidatesRef.current,
+          normalized
+        );
         candidatesRef.current = normalized;
         setCandidates(normalized);
-        triggerCellFlash(diff);
+        triggerDirectionalAnimation(nextCells, nextRows);
       }
 
       if (metaRef.current.activeCandidates !== normalized.length) {
@@ -136,7 +150,7 @@ export function useSahamData() {
         setMeta(updatedMeta);
       }
     },
-    [triggerCellFlash]
+    [triggerDirectionalAnimation]
   );
 
   const applyPayload = useCallback(
@@ -156,7 +170,8 @@ export function useSahamData() {
   const reset = useCallback(() => {
     clearFlashTimer();
     lastEventIdRef.current = '';
-    setFlashedCells({});
+    setCellChanges({});
+    setRowChanges({});
     metaRef.current = { ...EMPTY_META };
     candidatesRef.current = [];
     setMeta({ ...EMPTY_META });
@@ -219,7 +234,6 @@ export function useSahamData() {
 
       es.onopen = () => {
         if (hasConnectedOnceRef.current) {
-          // Catch up any missed snapshots after reconnect
           void fetchSnapshot(baseUrl);
         }
         hasConnectedOnceRef.current = true;
@@ -266,7 +280,6 @@ export function useSahamData() {
         }
         if (manuallyDisconnectedRef.current) return;
 
-        // Downgrade LIVE status to STALE on stream interruption while preserving last known rows
         setStatus({
           status: 'STOPPED',
           ...(metaRef.current.data === 'LIVE' ? { data: 'STALE' } : {}),
@@ -297,7 +310,6 @@ export function useSahamData() {
     [fetchSnapshot, openStream]
   );
 
-  // Register global window.SahamIntelligence API and run safe backend probe on mount
   useEffect(() => {
     window.SahamIntelligence = {
       setStatus,
@@ -326,6 +338,7 @@ export function useSahamData() {
   return {
     meta,
     candidates,
-    flashedCells,
+    cellChanges,
+    rowChanges,
   };
 }
