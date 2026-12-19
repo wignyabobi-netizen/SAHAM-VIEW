@@ -1,19 +1,25 @@
 import { getDataSourceLabel } from '../data/normalizers';
-import type { SnapshotStats } from '../hooks/useSahamData';
-import type { StatusMeta } from '../types/ranking';
+import { PERIOD_LABELS } from '../data/periods';
+import type { PeriodRankingStats, PredictionPeriod, StatusMeta } from '../types/ranking';
 
 interface TerminalFooterProps {
   meta: StatusMeta;
-  stats: SnapshotStats;
+  selectedPeriod: PredictionPeriod;
+  periodStats: PeriodRankingStats;
+  unassignedRejected: number;
 }
 
-export function TerminalFooter({ meta, stats }: TerminalFooterProps) {
-  const showMismatch = stats.rejectedCount > 0;
-  const showBackendTotal =
-    meta.backendActiveCandidates !== null && meta.backendActiveCandidates !== stats.verifiedCount;
+export function TerminalFooter({
+  meta,
+  selectedPeriod,
+  periodStats,
+  unassignedRejected,
+}: TerminalFooterProps) {
+  const showRejected = periodStats.rejectedCount > 0;
   const originLabel = getDataSourceLabel(meta);
   const exportedAt = meta.exportMeta?.exportedAt ?? null;
   const exportNote = meta.exportMeta?.note ?? null;
+  const periodLabel = PERIOD_LABELS[selectedPeriod].toUpperCase();
 
   return (
     <footer className="sticky bottom-0 z-10 bg-background border-t border-outline px-md sm:px-lg pt-sm pb-[max(8px,env(safe-area-inset-bottom))]">
@@ -26,9 +32,9 @@ export function TerminalFooter({ meta, stats }: TerminalFooterProps) {
           {meta.lastError ? ` • CATATAN: ${meta.lastError}` : ''}
         </span>
         <span id="ftr-count" className="tabular-nums uppercase whitespace-nowrap shrink-0">
-          TERVERIFIKASI: {stats.verifiedCount}
-          {showMismatch ? ` • DITOLAK: ${stats.rejectedCount}` : ''}
-          {showBackendTotal ? ` • BACKEND: ${meta.backendActiveCandidates}` : ''}
+          {periodLabel}: {periodStats.eligibleCount}
+          {showRejected ? ` • DITOLAK: ${periodStats.rejectedCount}` : ''}
+          {unassignedRejected > 0 ? ` • TANPA PERIODE: ${unassignedRejected}` : ''}
         </span>
       </div>
     </footer>

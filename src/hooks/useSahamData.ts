@@ -12,12 +12,22 @@ import {
   sanitizeStaticDataStatus,
   sanitizeStaticRows,
 } from '../data/normalizers';
+import {
+  createEmptyPeriodRankings,
+  createEmptyPeriodStatsMap,
+  extractRawRankingByPeriod,
+  getPeriodCounts,
+  normalizePeriodRankings,
+} from '../data/periods';
 import type {
   CandidateRow,
   CellChangeMap,
   DataSourceMode,
   EndpointHealth,
   EndpointStatusMap,
+  PeriodRankingsMap,
+  PeriodStatsMap,
+  PredictionPeriod,
   RawCandidateInput,
   RawStatusMeta,
   RowChangeMap,
@@ -179,6 +189,9 @@ export interface InitialSnapshotResolution {
   skippedStale: boolean;
   endpointStatus: EndpointStatusMap;
   rows: CandidateRow[];
+  rankingsByPeriod: PeriodRankingsMap;
+  statsByPeriod: PeriodStatsMap;
+  unassignedRejected: number;
   hasRows: boolean;
   stats: SnapshotStats;
   meta: StatusMeta;
@@ -236,6 +249,9 @@ export async function resolveInitialSnapshot(options: {
     health: healthRes.health,
   };
 
+  const emptyPeriodRankings = createEmptyPeriodRankings();
+  const emptyPeriodStats = createEmptyPeriodStatsMap();
+
   if (options.signal?.aborted) {
     return {
       sourceMode: currentMeta.dataSourceMode,
@@ -245,6 +261,9 @@ export async function resolveInitialSnapshot(options: {
       skippedStale: false,
       endpointStatus,
       rows: [],
+      rankingsByPeriod: emptyPeriodRankings,
+      statsByPeriod: emptyPeriodStats,
+      unassignedRejected: 0,
       hasRows: false,
       stats: emptyStats,
       meta: currentMeta,
@@ -276,15 +295,20 @@ export async function resolveInitialSnapshot(options: {
     }
 
     if (rankingRes.ok) {
+      const apiPayload =
+        rankingRes.data && typeof rankingRes.data === 'object' && !Array.isArray(rankingRes.data)
+          ? (rankingRes.data as SnapshotPayload)
+          : null;
+      const byPeriodRaw = extractRawRankingByPeriod(rankingRes.data);
       const rowsRaw = extractCanonicalCandidates(rankingRes.data);
       const embeddedMeta = extractMeta(rankingRes.data);
-      if (rowsRaw === null) {
+      if (rowsRaw === null && byPeriodRaw === null) {
         const nextStatus = currentRowCount > 0 ? 'STALE' : 'UNAVAILABLE';
         nextMeta = {
           ...nextMeta,
           dataStatus: nextStatus,
           dataSourceMode: nextStatus,
-          lastError: 'Respons /api/ranking tidak mengandung array ranking.',
+          lastError: 'Respons /api/ranking tidak mengandung array ranking maupun ranking_by_period.',
         };
         return {
           sourceMode: nextMeta.dataSourceMode,
@@ -294,6 +318,9 @@ export async function resolveInitialSnapshot(options: {
           skippedStale: false,
           endpointStatus,
           rows: [],
+          rankingsByPeriod: emptyPeriodRankings,
+          statsByPeriod: emptyPeriodStats,
+          unassignedRejected: 0,
           hasRows: false,
           stats: emptyStats,
           meta: nextMeta,
@@ -321,13 +348,20 @@ export async function resolveInitialSnapshot(options: {
           skippedStale: true,
           endpointStatus,
           rows: [],
+          rankingsByPeriod: emptyPeriodRankings,
+          statsByPeriod: emptyPeriodStats,
+          unassignedRejected: 0,
           hasRows: false,
           stats: emptyStats,
           meta: { ...currentMeta, endpointStatus },
         };
       }
 
-      const normalized = normalizeSnapshotRows(rowsRaw);
+      const normalized = normalizeSnapshotRows(rowsRaw ?? []);
+      const periodResult = normalizePeriodRankings(
+        apiPayload ?? { ranking: rowsRaw ?? [], meta: embeddedMeta ?? undefined },
+        { isStaticExport: false, fallbackFlatRows: rowsRaw }
+      );
       if (embeddedMeta) {
         nextMeta = normalizeMeta(nextMeta, {
           ...embeddedMeta,
@@ -351,6 +385,9 @@ export async function resolveInitialSnapshot(options: {
         skippedStale: false,
         endpointStatus,
         rows: normalized.rows,
+        rankingsByPeriod: periodResult.rankingsByPeriod,
+        statsByPeriod: periodResult.statsByPeriod,
+        unassignedRejected: periodResult.unassignedRejected,
         hasRows: true,
         stats: {
           totalReceived: normalized.totalReceived,
@@ -376,6 +413,9 @@ export async function resolveInitialSnapshot(options: {
       skippedStale: false,
       endpointStatus,
       rows: [],
+      rankingsByPeriod: emptyPeriodRankings,
+      statsByPeriod: emptyPeriodStats,
+      unassignedRejected: 0,
       hasRows: false,
       stats: emptyStats,
       meta: nextMeta,
@@ -393,6 +433,9 @@ export async function resolveInitialSnapshot(options: {
       skippedStale: false,
       endpointStatus,
       rows: [],
+      rankingsByPeriod: emptyPeriodRankings,
+      statsByPeriod: emptyPeriodStats,
+      unassignedRejected: 0,
       hasRows: false,
       stats: emptyStats,
       meta: currentMeta,
@@ -410,6 +453,9 @@ export async function resolveInitialSnapshot(options: {
         skippedStale: false,
         endpointStatus,
         rows: [],
+        rankingsByPeriod: emptyPeriodRankings,
+        statsByPeriod: emptyPeriodStats,
+        unassignedRejected: 0,
         hasRows: false,
         stats: emptyStats,
         meta: {
@@ -424,8 +470,9 @@ export async function resolveInitialSnapshot(options: {
     }
 
     const staticPayload = staticRes.data as SnapshotPayload;
+    const byPeriodRaw = extractRawRankingByPeriod(staticPayload);
     const rawRows = extractCanonicalCandidates(staticPayload);
-    if (rawRows === null) {
+    if (rawRows === null && byPeriodRaw === null) {
       const nextStatus = currentRowCount > 0 ? 'STALE' : 'UNAVAILABLE';
       return {
         sourceMode: nextStatus,
@@ -435,6 +482,9 @@ export async function resolveInitialSnapshot(options: {
         skippedStale: false,
         endpointStatus,
         rows: [],
+        rankingsByPeriod: emptyPeriodRankings,
+        statsByPeriod: emptyPeriodStats,
+        unassignedRejected: 0,
         hasRows: false,
         stats: emptyStats,
         meta: {
@@ -443,7 +493,7 @@ export async function resolveInitialSnapshot(options: {
           streamConnectionStatus: 'OFFLINE',
           dataStatus: nextStatus,
           dataSourceMode: nextStatus,
-          lastError: 'File /rankings.json tidak memiliki array ranking.',
+          lastError: 'File /rankings.json tidak memiliki array ranking maupun ranking_by_period.',
         },
       };
     }
@@ -471,6 +521,9 @@ export async function resolveInitialSnapshot(options: {
         skippedStale: true,
         endpointStatus,
         rows: [],
+        rankingsByPeriod: emptyPeriodRankings,
+        statsByPeriod: emptyPeriodStats,
+        unassignedRejected: 0,
         hasRows: false,
         stats: emptyStats,
         meta: {
@@ -482,8 +535,17 @@ export async function resolveInitialSnapshot(options: {
     }
 
     // Apply exact same strict validation & disallow LIVE_VERIFIED on static files
-    const normalized = normalizeSnapshotRows(rawRows);
+    const normalized = normalizeSnapshotRows(rawRows ?? []);
     const sanitizedRows = sanitizeStaticRows(normalized.rows);
+    const periodResult = normalizePeriodRankings(staticPayload, {
+      isStaticExport: true,
+      fallbackFlatRows: rawRows,
+    });
+    const totalPeriodRaw = Object.values(periodResult.statsByPeriod).reduce(
+      (sum, item) => sum + item.totalReceived,
+      0
+    );
+    const effectiveRawCount = (rawRows?.length ?? 0) + totalPeriodRaw;
 
     let nextMeta: StatusMeta = {
       ...EMPTY_META,
@@ -506,13 +568,13 @@ export async function resolveInitialSnapshot(options: {
     const sanitizedDataStatus = sanitizeStaticDataStatus(
       staticPayload.meta?.data_status !== undefined || staticPayload.meta?.data !== undefined
         ? nextMeta.dataStatus
-        : rawRows.length > 0
+        : effectiveRawCount > 0
           ? 'HISTORICAL'
           : 'UNAVAILABLE'
     );
 
     const isEmptyExport =
-      rawRows.length === 0 &&
+      effectiveRawCount === 0 &&
       (sanitizedDataStatus === 'UNAVAILABLE' || exportMeta?.status === 'EMPTY');
 
     const sourceMode: DataSourceMode =
@@ -536,6 +598,9 @@ export async function resolveInitialSnapshot(options: {
       skippedStale: false,
       endpointStatus,
       rows: sanitizedRows,
+      rankingsByPeriod: periodResult.rankingsByPeriod,
+      statsByPeriod: periodResult.statsByPeriod,
+      unassignedRejected: periodResult.unassignedRejected,
       hasRows: true,
       stats: {
         totalReceived: normalized.totalReceived,
@@ -561,6 +626,9 @@ export async function resolveInitialSnapshot(options: {
     skippedStale: false,
     endpointStatus,
     rows: [],
+    rankingsByPeriod: emptyPeriodRankings,
+    statsByPeriod: emptyPeriodStats,
+    unassignedRejected: 0,
     hasRows: false,
     stats: emptyStats,
     meta: {
@@ -579,7 +647,15 @@ export function useSahamData() {
     ...EMPTY_META,
     streamConnectionStatus: 'CONNECTING',
   });
+  const [selectedPeriod, setSelectedPeriod] = useState<PredictionPeriod>('1D');
   const [candidates, setCandidates] = useState<CandidateRow[]>([]);
+  const [rankingsByPeriod, setRankingsByPeriod] = useState<PeriodRankingsMap>(() =>
+    createEmptyPeriodRankings()
+  );
+  const [statsByPeriod, setStatsByPeriod] = useState<PeriodStatsMap>(() =>
+    createEmptyPeriodStatsMap()
+  );
+  const [unassignedRejected, setUnassignedRejected] = useState<number>(0);
   const [stats, setStats] = useState<SnapshotStats>({
     totalReceived: 0,
     verifiedCount: 0,
@@ -589,7 +665,9 @@ export function useSahamData() {
   const [rowChanges, setRowChanges] = useState<RowChangeMap>({});
 
   const metaRef = useRef<StatusMeta>(meta);
+  const selectedPeriodRef = useRef<PredictionPeriod>(selectedPeriod);
   const candidatesRef = useRef<CandidateRow[]>(candidates);
+  const rankingsByPeriodRef = useRef<PeriodRankingsMap>(rankingsByPeriod);
   const statsRef = useRef<SnapshotStats>(stats);
   const mountedRef = useRef<boolean>(true);
   const flashTimerRef = useRef<number | null>(null);
@@ -603,6 +681,10 @@ export function useSahamData() {
   const hasStreamOpenedOnceRef = useRef<boolean>(false);
   const backendReachableRef = useRef<boolean>(false);
   const fetchedDetailsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    selectedPeriodRef.current = selectedPeriod;
+  }, [selectedPeriod]);
 
   const updateMeta = useCallback((updater: (prev: StatusMeta) => StatusMeta) => {
     const next = updater(metaRef.current);
@@ -728,15 +810,43 @@ export function useSahamData() {
         return;
       }
 
+      const applyPeriodMap = (nextMap: PeriodRankingsMap, nextStatsMap: PeriodStatsMap, nextUnassigned: number) => {
+        const activePeriod = selectedPeriodRef.current;
+        const prevActive = rankingsByPeriodRef.current[activePeriod];
+        const nextActive = nextMap[activePeriod];
+        rankingsByPeriodRef.current = nextMap;
+        if (mountedRef.current) {
+          setRankingsByPeriod(nextMap);
+          setStatsByPeriod(nextStatsMap);
+          setUnassignedRejected(nextUnassigned);
+        }
+        if (!areCandidatesEqual(prevActive, nextActive)) {
+          const { cellChanges: nextCells, rowChanges: nextRows } = computeDirectionalChanges(
+            prevActive,
+            nextActive
+          );
+          triggerDirectionalAnimation(nextCells, nextRows);
+        }
+      };
+
       const rows = extractCanonicalCandidates(payload);
-      if (rows === null) {
+      const byPeriod = extractRawRankingByPeriod(payload);
+      if (rows === null && byPeriod === null) {
         // Allow meta-only updates cleanly; flag invalid only if neither meta nor ranking exists
         if (!payload.meta) {
           markInvalidPayload('Payload tidak memiliki array ranking maupun metadata status.');
           return;
         }
       } else {
-        applySnapshot(rows);
+        if (rows !== null) {
+          applySnapshot(rows);
+        }
+        const periodRes = normalizePeriodRankings(payload, { fallbackFlatRows: rows });
+        applyPeriodMap(
+          periodRes.rankingsByPeriod,
+          periodRes.statsByPeriod,
+          periodRes.unassignedRejected
+        );
       }
 
       const nextExportMeta =
@@ -813,15 +923,21 @@ export function useSahamData() {
     clearFlashTimer();
     lastEventIdRef.current = '';
     fetchedDetailsRef.current.clear();
+    const emptyMap = createEmptyPeriodRankings();
+    const emptyStatsMap = createEmptyPeriodStatsMap();
     statsRef.current = { totalReceived: 0, verifiedCount: 0, rejectedCount: 0 };
     metaRef.current = { ...EMPTY_META };
     candidatesRef.current = [];
+    rankingsByPeriodRef.current = emptyMap;
     if (mountedRef.current) {
       setCellChanges({});
       setRowChanges({});
       setStats(statsRef.current);
       setMeta({ ...EMPTY_META });
       setCandidates([]);
+      setRankingsByPeriod(emptyMap);
+      setStatsByPeriod(emptyStatsMap);
+      setUnassignedRejected(0);
     }
   }, []);
 
@@ -872,14 +988,25 @@ export function useSahamData() {
         statsRef.current = resolution.stats;
         if (mountedRef.current) setStats(resolution.stats);
 
-        const changed = !areCandidatesEqual(candidatesRef.current, resolution.rows);
-        if (changed) {
+        const activePeriod = selectedPeriodRef.current;
+        const prevActive = rankingsByPeriodRef.current[activePeriod];
+        const nextActive = resolution.rankingsByPeriod[activePeriod];
+
+        candidatesRef.current = resolution.rows;
+        rankingsByPeriodRef.current = resolution.rankingsByPeriod;
+
+        if (mountedRef.current) {
+          setCandidates(resolution.rows);
+          setRankingsByPeriod(resolution.rankingsByPeriod);
+          setStatsByPeriod(resolution.statsByPeriod);
+          setUnassignedRejected(resolution.unassignedRejected);
+        }
+
+        if (!areCandidatesEqual(prevActive, nextActive)) {
           const { cellChanges: nextCells, rowChanges: nextRows } = computeDirectionalChanges(
-            candidatesRef.current,
-            resolution.rows
+            prevActive,
+            nextActive
           );
-          candidatesRef.current = resolution.rows;
-          if (mountedRef.current) setCandidates(resolution.rows);
           triggerDirectionalAnimation(nextCells, nextRows);
         }
       }
@@ -1073,9 +1200,28 @@ export function useSahamData() {
     };
   }, [applyPayload, applySnapshot, closeEventSource, connect, disconnect, reset, setStatus]);
 
+  const activeRows = rankingsByPeriod[selectedPeriod];
+  const activePeriodStats = statsByPeriod[selectedPeriod];
+  const periodCounts = getPeriodCounts(rankingsByPeriod);
+
+  const handleSelectPeriod = useCallback((period: PredictionPeriod) => {
+    clearFlashTimer();
+    setCellChanges({});
+    setRowChanges({});
+    setSelectedPeriod(period);
+  }, []);
+
   return {
     meta,
     candidates,
+    activeRows,
+    activePeriodStats,
+    rankingsByPeriod,
+    statsByPeriod,
+    periodCounts,
+    selectedPeriod,
+    setSelectedPeriod: handleSelectPeriod,
+    unassignedRejected,
     stats,
     cellChanges,
     rowChanges,

@@ -28,6 +28,27 @@ export type CanonicalDataStatus =
 
 export type DataSourceMode = 'LIVE_API' | 'STATIC_EXPORT' | 'UNAVAILABLE' | 'STALE';
 
+export type PredictionPeriod = '1D' | '1W' | '1M' | '1Y';
+
+export interface TransactionCostConfig {
+  buyFeePct: number;
+  sellFeePct: number;
+}
+
+export interface PeriodRankingStats {
+  totalReceived: number;
+  verifiedCount: number;
+  eligibleCount: number;
+  rejectedCount: number;
+  rejectedBelowThreshold: number;
+  rejectedInvalidPeriod: number;
+  rejectedInvalidPrice: number;
+  rejectedFutureLeakage: number;
+}
+
+export type PeriodRankingsMap<T = CandidateRow> = Record<PredictionPeriod, T[]>;
+export type PeriodStatsMap = Record<PredictionPeriod, PeriodRankingStats>;
+
 export type EndpointHealth = 'OK' | 'ERROR' | 'UNREACHABLE' | 'IDLE';
 
 export interface EndpointStatusMap {
@@ -105,6 +126,20 @@ export interface RawCandidateInput {
   leakage_free?: boolean | null;
   no_lookahead_bias?: boolean | null;
 
+  // Four-period prediction fields
+  prediction_period?: string | null;
+  period?: string | null;
+  horizon?: string | null;
+  prediction_timestamp?: string | null;
+  predicted_at?: string | null;
+  reference_price_timestamp?: string | null;
+  maturity_timestamp?: string | null;
+  due_at?: string | null;
+  period_rank?: number | string | null;
+  buy_fee_pct?: number | null;
+  sell_fee_pct?: number | null;
+  evaluation_outcome?: string | null;
+
   // Legacy camelCase compatibility aliases (still subject to strict validation)
   ticker?: string | null;
   trend?: string | null;
@@ -137,6 +172,10 @@ export interface RawStatusMeta {
   source?: string | null;
   revision?: number | string | null;
   ranking_revision?: number | string | null;
+  transaction_costs?: {
+    buy_fee_pct?: number | null;
+    sell_fee_pct?: number | null;
+  } | null;
 }
 
 export interface RawExportMeta {
@@ -153,8 +192,11 @@ export interface ExportMeta {
   note: string | null;
 }
 
+export type RawRankingByPeriod = Partial<Record<PredictionPeriod, RawCandidateInput[]>>;
+
 export interface CanonicalRankingResponse {
   ranking: RawCandidateInput[];
+  ranking_by_period?: RawRankingByPeriod;
   meta?: RawStatusMeta;
   export?: RawExportMeta | null;
   revision?: number | string | null;
@@ -162,6 +204,9 @@ export interface CanonicalRankingResponse {
 
 export interface SnapshotPayload {
   ranking?: RawCandidateInput[];
+  ranking_by_period?: RawRankingByPeriod;
+  rankings_by_period?: RawRankingByPeriod;
+  periods?: RawRankingByPeriod;
   /** Legacy compatibility aliases */
   rankings?: RawCandidateInput[];
   candidates?: RawCandidateInput[];
@@ -174,17 +219,29 @@ export interface SnapshotPayload {
 
 export interface CandidateRow {
   rank: number;
+  backendRank: number | null;
   ticker: string;
   companyName?: string;
+  predictionPeriod: PredictionPeriod | null;
+  predictionTimestamp: string | null;
+  maturityTimestamp: string | null;
   trend: TrendStatus;
   marketPrice: string;
   buyPrice: string;
+  buyPriceRaw: number | null;
   buyLot: string;
   sellPrice: string;
+  sellPriceRaw: number | null;
   sellLot: string;
+  targetChangePct: number | null;
+  netTargetChangePct: number | null;
+  score: number | null;
+  riskRewardRaw: number | null;
   netReturn?: string;
   accuracy: string;
   accuracyMeasured: boolean;
+  accuracyNumericPct: number | null;
+  accuracyHorizonMismatch: boolean;
   accuracyEvidence: AccuracyEvidence;
   riskReward?: string | null;
   dataStatus: CanonicalDataStatus;
@@ -214,6 +271,7 @@ export interface StatusMeta {
   backendActiveCandidates: number | null;
   dataSourceStatus: string | null;
   exportMeta: ExportMeta | null;
+  transactionCosts: TransactionCostConfig | null;
   lastError: string | null;
   endpointStatus: EndpointStatusMap;
   revision: number | null;

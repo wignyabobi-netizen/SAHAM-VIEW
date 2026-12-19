@@ -1,27 +1,48 @@
-# SAHAM-VIEW Static Export & Backend Contract
+# SAHAM-VIEW Static Export & Four-Period Backend Contract
 
 SAHAM-VIEW adalah website publik **read-only** yang dapat dibuka dari HP, tablet, maupun laptop tanpa login, tanpa tunnel (`OpenTunnel`, `Cloudflare Tunnel`, `localhost.run`, `ngrok`), dan tanpa koneksi ke `127.0.0.1` komputer pengunjung.
 
+## Empat Periode Prediksi & Aturan Seleksi Internal
+
+| Kode Periode | Label Publik | Target Perubahan Harga Minimum (Internal) |
+| --- | --- | ---: |
+| `1D` | `1 hari` | `2%` |
+| `1W` | `1 minggu` | `5%` |
+| `1M` | `1 bulan` | `10%` |
+| `1Y` | `1 tahun` | `20%` |
+
+- Rumus dasar target perubahan harga: `((sell_price - buy_price) / buy_price) * 100`.
+- Jika `transaction_costs` (`buy_fee_pct`, `sell_fee_pct`) tersedia dari backend, perhitungan kelayakan memperhitungkan biaya transaksi tersebut. Frontend tidak mengarang tarif biaya broker bila tidak dikonfigurasi.
+- Target minimum bersifat **aturan seleksi internal** dan **tidak ditampilkan** pada tabel publik. Target tersebut adalah estimasi model, bukan jaminan keuntungan.
+- Kandidat di bawah ambang minimum periode terkait otomatis ditolak dari ranking periode tersebut.
+- Keempat periode dipisahkan secara ketat dan memiliki ranking, harga target, serta evaluasi keakuratan masing-masing.
+- Urutan ranking **tidak pernah** ditentukan semata-mata oleh besarnya persentase target perubahan harga: frontend mempertahankan urutan `period_rank`/`rank` dari backend bila lengkap & unik, atau mengurutkan berdasarkan indikator kualitas model (`score` → keakuratan historis terverifikasi horizon sama → `risk_reward` → `backendRank` → ticker).
+
+## Kolom Tabel Publik (6 Kolom)
+
+`Ranking | Nama saham | Prediksi | Harga beli | Harga jual | Keakuratan`
+
+- Tidak ada kolom `Potensi Profit`.
+- Tidak ada rumus internal atau ambang target minimum pada tabel publik.
+- Bila bukti keakuratan historis belum lengkap, belum jatuh tempo, atau berbeda horizon dari periode prediksi, frontend menampilkan `DATA BELUM MENCUKUPI` (internal: `BELUM TERUKUR`).
+
 ## Prioritas Pengambilan Data Frontend
 
-1. **Prioritas 1 — Live API (same-origin, opsional)**: `/api/ranking`, `/api/system/status`, `/api/market/status`, `/health`, serta SSE `/api/ranking/stream`. Hanya aktif jika endpoint mengembalikan JSON valid dengan struktur kanonis. Indikator: `DATA LIVE API`.
-2. **Prioritas 2 — Ekspor Statis (`/rankings.json`)**: Jika API tidak tersedia, gagal, mengembalikan HTTP 404, atau respons HTML (SPA rewrite), frontend otomatis membaca `/rankings.json`.
-   - Tidak membuka koneksi SSE.
-   - Tidak melabeli data statis sebagai `LIVE` (`LIVE_VERIFIED` otomatis disanitasi menjadi `HISTORICAL`).
-   - Mempertahankan `supervisor_status: "UNKNOWN"` apa adanya.
-   - Menerapkan validasi kandidat dan bukti akurasi 10 syarat yang sama ketatnya.
-   - Indikator: `DATA EKSPOR STATIS` (atau `DATA BELUM TERSEDIA` jika kosong / `UNAVAILABLE`, atau `DATA KEDALUWARSA` jika `STALE`).
-3. **Prioritas 3 — Tidak Tersedia**: Jika `/rankings.json` tidak ada (404) atau JSON rusak/tidak valid, tampilkan state kosong beserta pesan error yang jujur. Indikator: `DATA BELUM TERSEDIA`.
+1. **Prioritas 1 — Live API (same-origin, opsional)**: `/api/ranking`, `/api/system/status`, `/api/market/status`, `/health`, serta SSE `/api/ranking/stream`. Indikator: `DATA LIVE API`.
+2. **Prioritas 2 — Ekspor Statis (`/rankings.json`)**: Jika API tidak tersedia, gagal, 404, atau mengembalikan HTML SPA, frontend membaca `/rankings.json`. Tidak membuka SSE, tidak melabeli `LIVE` (`LIVE_VERIFIED` disanitasi menjadi `HISTORICAL`), dan mempertahankan `supervisor_status: "UNKNOWN"`. Indikator: `DATA EKSPOR STATIS` / `DATA BELUM TERSEDIA` / `DATA KEDALUWARSA`.
+3. **Prioritas 3 — Tidak Tersedia**: Jika `/rankings.json` hilang (404) atau JSON rusak, tampilkan state kosong jujur beserta pesan error.
 
 ## Format `public/rankings.json` untuk OpenCode
-
-File awal berada di `public/rankings.json` (saat build disalin Vite ke `dist/rankings.json`).
-
-### Payload Kosong Awal (Honest Empty State)
 
 ```json
 {
   "ranking": [],
+  "ranking_by_period": {
+    "1D": [],
+    "1W": [],
+    "1M": [],
+    "1Y": []
+  },
   "meta": {
     "supervisor_status": "UNKNOWN",
     "market_status": "UNKNOWN",
@@ -39,87 +60,43 @@ File awal berada di `public/rankings.json` (saat build disalin Vite ke `dist/ran
 }
 ```
 
-### Struktur Blok `export`
+Catatan:
+- `ranking_by_period` diprioritaskan jika tersedia. Jika backend hanya mengirim `ranking: [...]`, setiap kandidat wajib membawa `prediction_period` (alias: `period`, `horizon`) agar masuk ke periode yang benar. Kandidat tanpa periode valid tidak dimasukkan ke tabel periode mana pun.
+- `meta.transaction_costs` (opsional): `{ "buy_fee_pct": <number>, "sell_fee_pct": <number> }`. Bila tidak disediakan, jangan mengisi angka fiktif.
 
-| Field | Tipe | Catatan |
-| --- | --- | --- |
-| `mode` | `string` | Wajib `"STATIC_EXPORT"`. |
-| `status` | `string` | `"EMPTY"` jika belum ada snapshot, `"READY"` / `"SNAPSHOT"` jika berisi data aktual. |
-| `exported_at` | `string \| null` | Timestamp ISO-8601 aktual saat OpenCode mengekspor file. Jika belum ada ekspor, isi `null` (frontend tidak akan mengarang waktu). |
-| `note` | `string \| null` | Catatan singkat yang jujur tentang kondisi snapshot. |
+## Field Kandidat
 
-## Alur Pembaruan Data Statis (Wajib Redeploy)
+### Wajib
+- `symbol` (`string`, regex `^[A-Z0-9][A-Z0-9.-]{0,11}$`)
+- `prediction_period` (`1D` | `1W` | `1M` | `1Y`; alias: `period`, `horizon`)
+- `buy_price`, `sell_price` (JSON `number` positif — bukan string berformat seperti `"9.800"`)
+- `verification_status` (`VERIFIED` | `TERVERIFIKASI` | `PASSED_VERIFICATION` | `VERIFICATION_PASSED`)
+- `verification_evidence_id`, `verification_timestamp` (ISO-8601), `validation_method`
+- `data_status` (`LIVE_VERIFIED` hanya Live API, `DELAYED`, `END_OF_DAY`, `HISTORICAL`; tolak `STALE`, `INVALID`, `UNAVAILABLE`, `UNKNOWN`)
+- `source`, `source_timestamp` (ISO-8601)
 
-Data statis **tidak diperbarui otomatis** dari database lokal pengguna. Alurnya:
+### Opsional & Anti-Leakage
+- `company_name` (`string | null`)
+- `period_rank` / `rank` (JSON integer positif)
+- `score` (JSON `number`), `risk_reward` (JSON `number` positif)
+- `prediction_timestamp` / `predicted_at` (ISO-8601)
+- `reference_price_timestamp` (ISO-8601; bila `> prediction_timestamp`, kandidat ditolak karena kebocoran harga masa depan)
+- `maturity_timestamp` / `due_at` (ISO-8601; bila `> accuracy_evaluated_at`, keakuratan belum dihitung)
+- `evaluation_outcome` (`PENDING` / `OPEN` / `NOT_DUE` / `BELUM_JATUH_TEMPO` tidak dihitung sebagai hasil aktual)
+- `buy_fee_pct`, `sell_fee_pct` (JSON `number` non-negatif `< 50`)
+- `ranking_change` (`NEW` | `NAIK` | `TURUN` | `STABIL` | `REMOVED` atau delta)
+- `ranking_reason` (`string | null`)
 
-1. OpenCode mengekspor snapshot terverifikasi dari backend/database `SAHAM-Intelligence` ke format JSON di atas.
-2. Simpan hasil ekspor ke `public/rankings.json` di repository `SAHAM-VIEW` (branch `main`).
-3. Commit dan push perubahan ke GitHub.
-4. Vercel melakukan rebuild otomatis dari `main` dan menyajikan `dist/rankings.json` dengan header `Cache-Control: public, max-age=0, must-revalidate`.
-5. Semua pengunjung (HP, tablet, laptop) menerima snapshot terbaru saat memuat atau menyegarkan halaman.
+## 10 Syarat Bukti Keakuratan (Mekanisme Lama Dipertahankan)
 
-## Keamanan & Batasan Publik
-
-- Jangan menyertakan credential, API key, token, atau file database lokal (`.db`, `.sqlite`) ke `public/rankings.json` maupun repository.
-- Jangan menanamkan URL `127.0.0.1` atau `localhost` ke kode production (`src/`). Proxy lokal hanya aktif saat development lewat `VITE_API_PROXY_TARGET` (`npm run dev:local`).
-- Tidak ada endpoint tulis, kontrol supervisor, login pengunjung, atau data saham contoh.
-
-## Endpoints Live API (Opsional, Same-Origin)
-
-- `GET /api/ranking` — Snapshot daftar kandidat kanonis (`{ ranking, meta }`).
-- `GET /api/ranking/:symbol` — Detail satu kandidat (tidak dipanggil dalam mode ekspor statis).
-- `GET /api/system/status` — Status supervisor (`supervisor_status`, `data_source_status`).
-- `GET /api/market/status` — Status pasar BEI (`market_status`, `data_status`, `source_timestamp`).
-- `GET /health` — Health check layanan HTTP backend.
-- `GET /api/ranking/stream` — Server-Sent Events (SSE) hanya untuk mode Live API.
-
-## 1. Field Wajib per Kandidat
-
-| Field | Tipe | Catatan |
-| --- | --- | --- |
-| `symbol` | `string` | Valid ticker (`^[A-Z0-9][A-Z0-9.-]{0,11}$`). |
-| `verification_status` | `string` | Hanya `VERIFIED`, `TERVERIFIKASI`, `PASSED_VERIFICATION`, `VERIFICATION_PASSED` yang diterima. `ACTIVE` saja ditolak. |
-| `data_status` | `string` | Diizinkan: `LIVE_VERIFIED` (hanya Live API), `DELAYED`, `END_OF_DAY`, `HISTORICAL`. Ditolak: `STALE`, `INVALID`, `UNAVAILABLE`, `UNKNOWN`. |
-| `source` | `string` | Sumber data yang dapat ditelusuri. |
-| `source_timestamp` | `string` | ISO-8601 valid (`Date.parse()`). Fallback alias: `timestamp`. |
-
-## 2. Field Bukti Verifikasi (Wajib)
-
-- `verification_evidence_id`: `string`
-- `verification_timestamp`: `string` (ISO-8601 valid)
-- `validation_method`: `string`
-
-## 3. Field Bukti Accuracy (10 Syarat Wajib)
-
-Frontend **selalu menampilkan `BELUM TERUKUR`** kecuali seluruh syarat terpenuhi dan konsisten:
-
-- `accuracy`: JSON `number` (`0..1` atau `0..100`), konsisten dengan `successful_sample_count / accuracy_sample_size` (toleransi `0.5%`).
-- `evaluation_status`: `VALID` | `VERIFIED` | `EVALUATED` | `OUT_OF_SAMPLE_VALID` | `PASSED`.
-- `accuracy_method`: `string`.
-- `accuracy_validation_id`: `string`.
-- `accuracy_horizon`: `string`.
-- `dataset_reference`: `string`.
-- `accuracy_evaluated_at`: `string` (ISO-8601 valid).
-- `accuracy_sample_size`: integer `> 0`.
-- `successful_sample_count`: integer `>= 0`.
-- `failed_sample_count`: integer `>= 0` dengan `successful_sample_count + failed_sample_count === accuracy_sample_size`.
-- `leakage_free` (atau `no_lookahead_bias`): `true`.
-- `horizon_reached`: `true`.
-
-## 4. Field Opsional per Kandidat
-
-- `rank`: JSON integer positif (frontend mempertahankan urutan backend).
-- `buy_price`, `sell_price`, `market_price`: JSON `number` positif (bukan string seperti `"9.800"`).
-- `lot_buy`, `lot_sell`: JSON integer `>= 0`.
-- `ranking_change`: `NEW` | `NAIK` | `TURUN` | `STABIL` | `REMOVED` atau delta rank.
-- `ranking_reason`: `string | null` (ditampilkan polos saat baris diklik/dibuka).
-- `fetch_timestamp`: `string | null`.
-- `strategy_version`: `string | null`.
-- `revision` / `ranking_revision`: integer monoton naik untuk mencegah snapshot lama menimpa snapshot baru.
-
-## 5. Catatan Struktur Root & GitHub Actions
-
-Struktur repository menggunakan **root directory** (tidak ada folder `frontend/`).
-
-- `package.json`, `package-lock.json`, `index.html`, `vite.config.ts`, `vercel.json`, `src/`, dan `public/rankings.json` semuanya berada di root.
-- File `.github/workflows/deploy.yml` **tidak ada** di workspace AI Studio ini. Jika file tersebut masih ada di GitHub dan sebelumnya memakai `working-directory: frontend`, ubah agar memakai root (`.`), Node `22`, `cache-dependency-path: package-lock.json`, `npm ci`, `npm run build`, output `./dist`, dan sertakan trigger `public/**` serta `vercel.json` — atau hapus jika deployment hanya melalui Vercel agar tidak membingungkan dengan dua hosting.
+Frontend selalu menampilkan `DATA BELUM MENCUKUPI` (internal `BELUM TERUKUR`) kecuali seluruh syarat berikut valid dan konsisten:
+1. `accuracy`: JSON `number` (`0..1` atau `0..100`)
+2. `evaluation_status`: `VALID` | `VERIFIED` | `EVALUATED` | `OUT_OF_SAMPLE_VALID` | `PASSED`
+3. `accuracy_method`: `string`
+4. `accuracy_validation_id`: `string`
+5. `accuracy_horizon`: `string` dan **harus sesuai dengan periode prediksi kandidat**
+6. `dataset_reference`: `string`
+7. `accuracy_evaluated_at`: ISO-8601 valid
+8. `leakage_free` (atau `no_lookahead_bias`): `true`
+9. `horizon_reached`: `true`
+10. `accuracy_sample_size > 0`, `successful_sample_count >= 0`, `failed_sample_count >= 0`, `successful + failed === sample_size`, selisih konsistensi `<= 0.5%`.

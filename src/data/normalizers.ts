@@ -28,6 +28,7 @@ export const EMPTY_META: StatusMeta = {
   backendActiveCandidates: null,
   dataSourceStatus: null,
   exportMeta: null,
+  transactionCosts: null,
   lastError: null,
   endpointStatus: {
     ranking: 'IDLE',
@@ -309,59 +310,175 @@ export function extractAccuracyEvidence(item: RawCandidateInput): AccuracyEviden
   };
 }
 
+const PENDING_OUTCOME_STATUSES = new Set([
+  'PENDING',
+  'OPEN',
+  'NOT_DUE',
+  'UNMATURED',
+  'BELUM_JATUH_TEMPO',
+  'IN_PROGRESS',
+]);
+
 /**
  * Formats accuracy ONLY when full historical evaluation evidence is present and internally
  * consistent. Otherwise strictly returns "BELUM TERUKUR".
+ * Preserves the legacy 10-point evaluation rules untouched.
  */
 export function formatAccuracyCell(
   rawAccuracy: unknown,
-  evidence: AccuracyEvidence
-): { display: string; measured: boolean } {
-  const unmeasured = { display: 'BELUM TERUKUR', measured: false };
+  evidence: AccuracyEvidence,
+  options?: {
+    expectedPeriod?: import('../types/ranking').PredictionPeriod | null;
+    maturityTimestamp?: string | null;
+    evaluationOutcome?: string | null;
+  }
+): { display: string; measured: boolean; pct: number | null; horizonMismatch: boolean } {
+  const unmeasured = (horizonMismatch = false) => ({
+    display: 'BELUM TERUKUR',
+    measured: false,
+    pct: null,
+    horizonMismatch,
+  });
+
+  // Immature or pending predictions must never be counted as accurate or inaccurate
+  const outcome = getNonEmptyString(options?.evaluationOutcome)?.toUpperCase().replace(/\s+/g, '_');
+  if (outcome && PENDING_OUTCOME_STATUSES.has(outcome)) {
+    return unmeasured();
+  }
 
   // Accuracy must be a strict JSON number in [0, 1] or [0, 100]
   const rawNum = parseStrictJsonNumber(rawAccuracy);
-  if (rawNum === null || rawNum < 0) return unmeasured;
+  if (rawNum === null || rawNum < 0) return unmeasured();
 
   // All 10 evidence requirements must pass strictly
   if (!evidence.evaluationStatus || !VALID_EVALUATION_STATUSES.has(evidence.evaluationStatus)) {
-    return unmeasured;
+    return unmeasured();
   }
-  if (!evidence.accuracyMethod) return unmeasured;
-  if (!evidence.accuracyValidationId) return unmeasured;
-  if (!evidence.accuracyHorizon) return unmeasured;
-  if (!evidence.datasetReference) return unmeasured;
-  if (!evidence.accuracyEvaluatedAt) return unmeasured;
-  if (evidence.leakageFree !== true) return unmeasured;
-  if (evidence.horizonReached !== true) return unmeasured;
+  if (!evidence.accuracyMethod) return unmeasured();
+  if (!evidence.accuracyValidationId) return unmeasured();
+  if (!evidence.accuracyHorizon) return unmeasured();
+  if (!evidence.datasetReference) return unmeasured();
+  if (!evidence.accuracyEvaluatedAt) return unmeasured();
+  if (evidence.leakageFree !== true) return unmeasured();
+  if (evidence.horizonReached !== true) return unmeasured();
+
+  // If maturity timestamp is strictly after evaluation timestamp, prediction has not matured yet
+  const maturityMs = parseTimestampMs(options?.maturityTimestamp);
+  const evaluatedMs = parseTimestampMs(evidence.accuracyEvaluatedAt);
+  if (maturityMs !== null && evaluatedMs !== null && maturityMs > evaluatedMs) {
+    return unmeasured();
+  }
+
+  // Never mix accuracy across different prediction horizons
+  if (options?.expectedPeriod) {
+    const horizonPeriod = parsePredictionPeriodToken(evidence.accuracyHorizon);
+    if (horizonPeriod !== options.expectedPeriod) {
+      return unmeasured(true);
+    }
+  }
 
   const total = evidence.accuracySampleSize;
   const success = evidence.successfulSampleCount;
   const failed = evidence.failedSampleCount;
 
   if (total === null || total <= 0 || success === null || failed === null) {
-    return unmeasured;
+    return unmeasured();
   }
   if (success + failed !== total) {
-    return unmeasured;
+    return unmeasured();
   }
 
   // Normalize ratio (0..1) vs percentage (0..100) and confirm consistency with actual outcomes
   const pct = rawNum <= 1 ? rawNum * 100 : rawNum;
   if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
-    return unmeasured;
+    return unmeasured();
   }
 
   const expectedPct = (success / total) * 100;
   if (Math.abs(pct - expectedPct) > 0.5) {
-    return unmeasured;
+    return unmeasured();
   }
 
   return {
     display: `${formatPercentageId(expectedPct)} (n=${ID_NUMBER_INT.format(total)})`,
     measured: true,
+    pct: expectedPct,
+    horizonMismatch: false,
   };
 }
+
+function parsePredictionPeriodToken(
+  value: unknown
+): import('../types/ranking').PredictionPeriod | null {
+  const raw = getNonEmptyString(value);
+  if (!raw) return null;
+  const key = raw.toUpperCase().replace(/[\s-]+/g, '_');
+
+  if (
+    key === '1D' ||
+    key === 'D1' ||
+    key === '1HARI' ||
+    key === '1_HARI' ||
+    key === '1DAY' ||
+    key === '1_DAY' ||
+    key === 'DAILY' ||
+    key === 'HARIAN' ||
+    key === 'T+1'
+  ) {
+    return '1D';
+  }
+  if (
+    key === '1W' ||
+    key === 'W1' ||
+    key === '1MINGGU' ||
+    key === '1_MINGGU' ||
+    key === '1WEEK' ||
+    key === '1_WEEK' ||
+    key === 'WEEKLY' ||
+    key === 'MINGGUAN' ||
+    key === '5D' ||
+    key === '7D'
+  ) {
+    return '1W';
+  }
+  if (
+    key === '1M' ||
+    key === 'M1' ||
+    key === '1BULAN' ||
+    key === '1_BULAN' ||
+    key === '1MONTH' ||
+    key === '1_MONTH' ||
+    key === 'MONTHLY' ||
+    key === 'BULANAN' ||
+    key === '20D' ||
+    key === '21D' ||
+    key === '22D' ||
+    key === '30D'
+  ) {
+    return '1M';
+  }
+  if (
+    key === '1Y' ||
+    key === 'Y1' ||
+    key === '1TAHUN' ||
+    key === '1_TAHUN' ||
+    key === '1YEAR' ||
+    key === '1_YEAR' ||
+    key === 'YEARLY' ||
+    key === 'ANNUAL' ||
+    key === 'TAHUNAN' ||
+    key === '12M' ||
+    key === '250D' ||
+    key === '252D' ||
+    key === '365D'
+  ) {
+    return '1Y';
+  }
+
+  return null;
+}
+
+export { parsePredictionPeriodToken as parsePredictionPeriod };
 
 export function normalizeTrend(value: unknown): TrendStatus {
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -417,7 +534,11 @@ function isValidCandidate(item: RawCandidateInput): boolean {
 
 export function normalizeCandidate(
   item: RawCandidateInput,
-  fallbackRank: number
+  fallbackRank: number,
+  options?: {
+    overridePeriod?: import('../types/ranking').PredictionPeriod | null;
+    transactionCosts?: import('../types/ranking').TransactionCostConfig | null;
+  }
 ): CandidateRow | null {
   if (!item || typeof item !== 'object') return null;
   if (!isValidCandidate(item)) return null;
@@ -431,13 +552,56 @@ export function normalizeCandidate(
   const source = getNonEmptyString(item.source)!;
   const sourceTimestamp = isValidTimestamp(item.source_timestamp ?? item.timestamp)!;
   const fetchTimestamp = isValidTimestamp(item.fetch_timestamp);
+  const predictionTimestamp =
+    isValidTimestamp(item.prediction_timestamp ?? item.predicted_at) ?? sourceTimestamp;
+  const maturityTimestamp = isValidTimestamp(item.maturity_timestamp ?? item.due_at);
 
+  const predictionPeriod =
+    options?.overridePeriod ??
+    parsePredictionPeriodToken(item.prediction_period ?? item.period ?? item.horizon);
+
+  const rawPeriodRank = parseStrictJsonNumber(item.period_rank);
   const rawRank = parseStrictJsonNumber(item.rank);
-  const rank =
-    rawRank !== null && rawRank > 0 && Number.isInteger(rawRank) ? rawRank : fallbackRank;
+  const backendRank =
+    rawPeriodRank !== null && rawPeriodRank > 0 && Number.isInteger(rawPeriodRank)
+      ? rawPeriodRank
+      : rawRank !== null && rawRank > 0 && Number.isInteger(rawRank)
+        ? rawRank
+        : null;
+  const rank = backendRank ?? fallbackRank;
+
+  const buyRaw = parseStrictJsonNumber(item.buy_price ?? item.buyPrice);
+  const buyPriceRaw = buyRaw !== null && buyRaw > 0 ? buyRaw : null;
+  const sellRaw = parseStrictJsonNumber(item.sell_price ?? item.sellPrice);
+  const sellPriceRaw = sellRaw !== null && sellRaw > 0 ? sellRaw : null;
+
+  const targetChangePct =
+    buyPriceRaw !== null && sellPriceRaw !== null
+      ? ((sellPriceRaw - buyPriceRaw) / buyPriceRaw) * 100
+      : null;
+
+  const buyFeePct =
+    typeof item.buy_fee_pct === 'number' && Number.isFinite(item.buy_fee_pct) && item.buy_fee_pct >= 0 && item.buy_fee_pct < 50
+      ? item.buy_fee_pct
+      : options?.transactionCosts?.buyFeePct ?? 0;
+  const sellFeePct =
+    typeof item.sell_fee_pct === 'number' && Number.isFinite(item.sell_fee_pct) && item.sell_fee_pct >= 0 && item.sell_fee_pct < 50
+      ? item.sell_fee_pct
+      : options?.transactionCosts?.sellFeePct ?? 0;
+
+  let netTargetChangePct: number | null = null;
+  if (buyPriceRaw !== null && sellPriceRaw !== null) {
+    const effectiveBuy = buyPriceRaw * (1 + buyFeePct / 100);
+    const effectiveSell = sellPriceRaw * (1 - sellFeePct / 100);
+    netTargetChangePct = ((effectiveSell - effectiveBuy) / effectiveBuy) * 100;
+  }
 
   const accuracyEvidence = extractAccuracyEvidence(item);
-  const accuracyResult = formatAccuracyCell(item.accuracy, accuracyEvidence);
+  const accuracyResult = formatAccuracyCell(item.accuracy, accuracyEvidence, {
+    expectedPeriod: predictionPeriod,
+    maturityTimestamp,
+    evaluationOutcome: item.evaluation_outcome ?? null,
+  });
 
   const rawReason =
     item.ranking_reason ??
@@ -453,24 +617,39 @@ export function normalizeCandidate(
       ? formatPercentageId(item.net_return <= 1 && item.net_return >= -1 ? item.net_return * 100 : item.net_return)
       : undefined;
 
-  const riskRewardVal =
+  const scoreRaw = parseStrictJsonNumber(item.score);
+  const riskRewardRaw =
     typeof item.risk_reward === 'number' && Number.isFinite(item.risk_reward) && item.risk_reward > 0
-      ? ID_NUMBER_PRICE.format(item.risk_reward)
+      ? item.risk_reward
       : null;
+
+  const riskRewardVal = riskRewardRaw !== null ? ID_NUMBER_PRICE.format(riskRewardRaw) : null;
 
   return {
     rank,
+    backendRank,
     ticker,
     companyName: getNonEmptyString(item.company_name) ?? undefined,
+    predictionPeriod,
+    predictionTimestamp,
+    maturityTimestamp,
     trend: normalizeTrend(item.ranking_change ?? item.trend),
     marketPrice: formatPriceId(item.market_price),
     buyPrice: formatPriceId(item.buy_price ?? item.buyPrice),
+    buyPriceRaw,
     buyLot: formatLotId(item.lot_buy ?? item.buyLot),
     sellPrice: formatPriceId(item.sell_price ?? item.sellPrice),
+    sellPriceRaw,
     sellLot: formatLotId(item.lot_sell ?? item.sellLot),
+    targetChangePct,
+    netTargetChangePct,
+    score: scoreRaw,
+    riskRewardRaw,
     netReturn: netReturnVal,
     accuracy: accuracyResult.display,
     accuracyMeasured: accuracyResult.measured,
+    accuracyNumericPct: accuracyResult.pct,
+    accuracyHorizonMismatch: accuracyResult.horizonMismatch,
     accuracyEvidence,
     riskReward: riskRewardVal,
     dataStatus,
@@ -539,6 +718,27 @@ export function normalizeMeta(current: StatusMeta, patch?: RawStatusMeta): Statu
     nextRevision = Number(revRaw.trim());
   }
 
+  let nextTransactionCosts = current.transactionCosts;
+  if (patch.transaction_costs && typeof patch.transaction_costs === 'object') {
+    const buyFee = parseStrictJsonNumber(patch.transaction_costs.buy_fee_pct);
+    const sellFee = parseStrictJsonNumber(patch.transaction_costs.sell_fee_pct);
+    if (
+      buyFee !== null &&
+      sellFee !== null &&
+      buyFee >= 0 &&
+      sellFee >= 0 &&
+      buyFee < 50 &&
+      sellFee < 50
+    ) {
+      nextTransactionCosts = { buyFeePct: buyFee, sellFeePct: sellFee };
+    } else if (
+      patch.transaction_costs.buy_fee_pct === null &&
+      patch.transaction_costs.sell_fee_pct === null
+    ) {
+      nextTransactionCosts = null;
+    }
+  }
+
   return {
     ...current,
     supervisorStatus: supRaw !== undefined ? parseSupervisorStatus(supRaw) : current.supervisorStatus,
@@ -562,6 +762,7 @@ export function normalizeMeta(current: StatusMeta, patch?: RawStatusMeta): Statu
       sourceRaw !== undefined
         ? getNonEmptyString(sourceRaw)?.toUpperCase() ?? null
         : current.dataSourceStatus,
+    transactionCosts: nextTransactionCosts,
     revision: nextRevision,
   };
 }
@@ -577,6 +778,15 @@ function areExportMetaEqual(a: ExportMeta | null, b: ExportMeta | null): boolean
   );
 }
 
+function areTransactionCostsEqual(
+  a: import('../types/ranking').TransactionCostConfig | null,
+  b: import('../types/ranking').TransactionCostConfig | null
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.buyFeePct === b.buyFeePct && a.sellFeePct === b.sellFeePct;
+}
+
 export function areMetaEqual(a: StatusMeta, b: StatusMeta): boolean {
   return (
     a.supervisorStatus === b.supervisorStatus &&
@@ -589,6 +799,7 @@ export function areMetaEqual(a: StatusMeta, b: StatusMeta): boolean {
     a.backendActiveCandidates === b.backendActiveCandidates &&
     a.dataSourceStatus === b.dataSourceStatus &&
     areExportMetaEqual(a.exportMeta, b.exportMeta) &&
+    areTransactionCostsEqual(a.transactionCosts, b.transactionCosts) &&
     a.lastError === b.lastError &&
     a.revision === b.revision &&
     a.endpointStatus.ranking === b.endpointStatus.ranking &&
@@ -606,6 +817,8 @@ export function areCandidatesEqual(a: CandidateRow[], b: CandidateRow[]): boolea
     if (
       x.rank !== y.rank ||
       x.ticker !== y.ticker ||
+      x.companyName !== y.companyName ||
+      x.predictionPeriod !== y.predictionPeriod ||
       x.trend !== y.trend ||
       x.buyPrice !== y.buyPrice ||
       x.buyLot !== y.buyLot ||

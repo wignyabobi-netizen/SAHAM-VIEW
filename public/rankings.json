@@ -1,5 +1,11 @@
 {
   "ranking": [],
+  "ranking_by_period": {
+    "1D": [],
+    "1W": [],
+    "1M": [],
+    "1Y": []
+  },
   "meta": {
     "supervisor_status": "UNKNOWN",
     "market_status": "UNKNOWN",
