@@ -6,6 +6,7 @@
     { "source": "/api/market/status", "destination": "/api/market_status" },
     { "source": "/health", "destination": "/api/health" },
     { "source": "/api/ranking/stream", "destination": "/api/ranking_stream" },
-    { "source": "/api/ranking/:symbol", "destination": "/api/ranking_detail?symbol=:symbol" }
+    { "source": "/api/ranking/:symbol", "destination": "/api/ranking_detail?symbol=:symbol" },
+    { "source": "/data.json", "destination": "/api/data" }
   ]
 }

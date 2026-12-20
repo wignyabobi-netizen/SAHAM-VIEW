@@ -39,7 +39,7 @@ import type {
 } from '../types/ranking';
 
 const ANIMATION_CLEAR_MS = 720;
-export const POLL_INTERVAL_MS = 120_000;
+export const POLL_INTERVAL_MS = 5_000;
 export const REQUEST_TIMEOUT_MS = 20_000;
 export const STATIC_EXPORT_PATH = '/rankings.json';
 
@@ -257,9 +257,10 @@ function getIncomingTimestampFields(payload: unknown): {
 
 /**
  * Resolves ranking snapshot using strict priority order:
- * 1. Live API (/api/ranking, /api/system/status, /api/market/status, /health)
- * 2. Static export file (/rankings.json) — never labeled LIVE, never opens SSE
- * 3. Honest empty/unavailable state with explicit error message
+ * 1. Combined endpoint /data.json (PRIMARY) — fetch for live updates
+ * 2. Live API (/api/ranking, /api/system/status, /api/market/status, /health)
+ * 3. Static export file (/rankings.json) — never labeled LIVE, never opens SSE
+ * 4. Honest empty/unavailable state with explicit error message
  */
 export async function resolveInitialSnapshot(options: {
   baseUrl?: string;
@@ -274,22 +275,18 @@ export async function resolveInitialSnapshot(options: {
   const currentRowCount = options.currentRowCount ?? 0;
   const emptyStats: SnapshotStats = { totalReceived: 0, verifiedCount: 0, rejectedCount: 0 };
 
-  const [rankingRes, systemRes, marketRes, healthRes] = await Promise.all([
-    fetchJsonEndpoint(`${baseUrl}/api/ranking`, options.signal, fetchFn),
-    fetchJsonEndpoint(`${baseUrl}/api/system/status`, options.signal, fetchFn),
-    fetchJsonEndpoint(`${baseUrl}/api/market/status`, options.signal, fetchFn),
-    fetchJsonEndpoint(`${baseUrl}/health`, options.signal, fetchFn),
-  ]);
-
-  const endpointStatus: EndpointStatusMap = {
-    ranking: rankingRes.health,
-    system: systemRes.health,
-    market: marketRes.health,
-    health: healthRes.health,
-  };
+  // Priority 1: Try /data.json first (primary source for live updates)
+  const dataRes = await fetchJsonEndpoint(`${baseUrl}/data.json`, options.signal, fetchFn);
 
   const emptyPeriodRankings = createEmptyPeriodRankings();
   const emptyPeriodStats = createEmptyPeriodStatsMap();
+
+  const endpointStatus: EndpointStatusMap = {
+    ranking: 'IDLE',
+    system: 'IDLE',
+    market: 'IDLE',
+    health: 'IDLE',
+  };
 
   if (options.signal?.aborted) {
     return {
@@ -309,13 +306,124 @@ export async function resolveInitialSnapshot(options: {
     };
   }
 
+  // Priority 1: Use /data.json if available and valid
+  if (dataRes.ok && dataRes.data) {
+    const dataPayload = dataRes.data as Record<string, unknown>;
+    const rowsRaw = extractCanonicalCandidates(dataPayload);
+    const byPeriodRaw = extractRawRankingByPeriod(dataPayload);
+    const embeddedMeta = extractMeta(dataPayload);
+
+    if (rowsRaw !== null || byPeriodRaw !== null) {
+      const incomingRev =
+        parseRevision(dataPayload.revision) ??
+        parseRevision(embeddedMeta?.ranking_revision) ??
+        parseRevision(embeddedMeta?.revision);
+      const incomingTs = getIncomingTimestampFields(dataPayload);
+
+      if (
+        isIncomingSnapshotStale(currentMeta, {
+          revision: incomingRev,
+          rankingUpdatedAt: incomingTs.rankingUpdatedAt,
+          sourceTimestamp: incomingTs.sourceTimestamp,
+        })
+      ) {
+        return {
+          sourceMode: currentMeta.dataSourceMode,
+          backendReachable: true,
+          shouldOpenStream: true,
+          aborted: false,
+          skippedStale: true,
+          endpointStatus,
+          rows: [],
+          rankingsByPeriod: emptyPeriodRankings,
+          statsByPeriod: emptyPeriodStats,
+          unassignedRejected: 0,
+          hasRows: false,
+          stats: emptyStats,
+          meta: { ...currentMeta, endpointStatus },
+        };
+      }
+
+      const normalized = normalizeSnapshotRows(rowsRaw ?? []);
+      const apiPayload =
+        dataPayload && typeof dataPayload === 'object' && !Array.isArray(dataPayload)
+          ? (dataPayload as SnapshotPayload)
+          : null;
+      const periodResult = normalizePeriodRankings(
+        apiPayload ?? { ranking: rowsRaw ?? [], meta: embeddedMeta ?? undefined },
+        { isStaticExport: false, fallbackFlatRows: rowsRaw }
+      );
+
+      let nextMeta: StatusMeta = {
+        ...currentMeta,
+        endpointStatus,
+        exportMeta: null,
+        lastError: null,
+        streamConnectionStatus: 'CONNECTING',
+        dataSourceMode: 'LIVE_API',
+        dataStatus: 'LIVE_VERIFIED',
+      };
+
+      if (embeddedMeta) {
+        nextMeta = normalizeMeta(nextMeta, {
+          ...embeddedMeta,
+          ...(incomingRev !== null ? { ranking_revision: incomingRev } : {}),
+        });
+      } else if (incomingRev !== null) {
+        nextMeta = { ...nextMeta, revision: incomingRev };
+      }
+
+      // Preserve market status from /data.json if available
+      if (dataPayload.market && typeof dataPayload.market === 'object') {
+        const marketRaw = dataPayload.market as Record<string, unknown>;
+        const mktMeta = extractMeta(marketRaw);
+        if (mktMeta) nextMeta = normalizeMeta(nextMeta, mktMeta);
+      }
+
+      return {
+        sourceMode: 'LIVE_API',
+        backendReachable: true,
+        shouldOpenStream: true,
+        aborted: false,
+        skippedStale: false,
+        endpointStatus,
+        rows: normalized.rows,
+        rankingsByPeriod: periodResult.rankingsByPeriod,
+        statsByPeriod: periodResult.statsByPeriod,
+        unassignedRejected: periodResult.unassignedRejected,
+        hasRows: true,
+        stats: {
+          totalReceived: normalized.totalReceived,
+          verifiedCount: normalized.verifiedCount,
+          rejectedCount: normalized.rejectedCount,
+        },
+        meta: nextMeta,
+      };
+    }
+  }
+
+  // Priority 2: Parallel fetch individual APIs
+  const [rankingRes, systemRes, marketRes, healthRes] = await Promise.all([
+    fetchJsonEndpoint(`${baseUrl}/api/ranking`, options.signal, fetchFn),
+    fetchJsonEndpoint(`${baseUrl}/api/system/status`, options.signal, fetchFn),
+    fetchJsonEndpoint(`${baseUrl}/api/market/status`, options.signal, fetchFn),
+    fetchJsonEndpoint(`${baseUrl}/health`, options.signal, fetchFn),
+  ]);
+
+  const apiEndpointStatus: EndpointStatusMap = {
+    ranking: rankingRes.health,
+    system: systemRes.health,
+    market: marketRes.health,
+    health: healthRes.health,
+  };
+
   const anyApiReachable = rankingRes.ok || systemRes.ok || marketRes.ok || healthRes.ok;
 
-  // Priority 1: Live API responded
+  // Priority 2: Live API responded
   if (anyApiReachable) {
     let nextMeta: StatusMeta = {
       ...currentMeta,
-      endpointStatus,
+      endpointStatus: apiEndpointStatus,
       exportMeta: null,
       lastError:
         (!rankingRes.ok ? rankingRes.error : null) ||
@@ -355,7 +463,7 @@ export async function resolveInitialSnapshot(options: {
           shouldOpenStream: true,
           aborted: false,
           skippedStale: false,
-          endpointStatus,
+          endpointStatus: apiEndpointStatus,
           rows: [],
           rankingsByPeriod: emptyPeriodRankings,
           statsByPeriod: emptyPeriodStats,
@@ -380,19 +488,19 @@ export async function resolveInitialSnapshot(options: {
         })
       ) {
         return {
-          sourceMode: currentMeta.dataSourceMode,
+          sourceMode: nextMeta.dataSourceMode,
           backendReachable: true,
           shouldOpenStream: true,
           aborted: false,
           skippedStale: true,
-          endpointStatus,
+          endpointStatus: apiEndpointStatus,
           rows: [],
           rankingsByPeriod: emptyPeriodRankings,
           statsByPeriod: emptyPeriodStats,
           unassignedRejected: 0,
           hasRows: false,
           stats: emptyStats,
-          meta: { ...currentMeta, endpointStatus },
+          meta: { ...nextMeta, endpointStatus: apiEndpointStatus },
         };
       }
 
@@ -422,7 +530,7 @@ export async function resolveInitialSnapshot(options: {
         shouldOpenStream: true,
         aborted: false,
         skippedStale: false,
-        endpointStatus,
+        endpointStatus: apiEndpointStatus,
         rows: normalized.rows,
         rankingsByPeriod: periodResult.rankingsByPeriod,
         statsByPeriod: periodResult.statsByPeriod,
@@ -450,7 +558,7 @@ export async function resolveInitialSnapshot(options: {
       shouldOpenStream: true,
       aborted: false,
       skippedStale: false,
-      endpointStatus,
+      endpointStatus: apiEndpointStatus,
       rows: [],
       rankingsByPeriod: emptyPeriodRankings,
       statsByPeriod: emptyPeriodStats,
@@ -461,7 +569,7 @@ export async function resolveInitialSnapshot(options: {
     };
   }
 
-  // Priority 2: Fallback to static export /rankings.json
+  // Priority 3: Fallback to static export /rankings.json
   const staticRes = await fetchJsonEndpoint(STATIC_EXPORT_PATH, options.signal, fetchFn);
   if (options.signal?.aborted) {
     return {
@@ -470,7 +578,7 @@ export async function resolveInitialSnapshot(options: {
       shouldOpenStream: false,
       aborted: true,
       skippedStale: false,
-      endpointStatus,
+      endpointStatus: apiEndpointStatus,
       rows: [],
       rankingsByPeriod: emptyPeriodRankings,
       statsByPeriod: emptyPeriodStats,
@@ -490,7 +598,7 @@ export async function resolveInitialSnapshot(options: {
         shouldOpenStream: false,
         aborted: false,
         skippedStale: false,
-        endpointStatus,
+        endpointStatus: apiEndpointStatus,
         rows: [],
         rankingsByPeriod: emptyPeriodRankings,
         statsByPeriod: emptyPeriodStats,
@@ -499,7 +607,7 @@ export async function resolveInitialSnapshot(options: {
         stats: emptyStats,
         meta: {
           ...currentMeta,
-          endpointStatus,
+          endpointStatus: apiEndpointStatus,
           streamConnectionStatus: 'OFFLINE',
           dataStatus: nextStatus,
           dataSourceMode: nextStatus,
@@ -519,7 +627,7 @@ export async function resolveInitialSnapshot(options: {
         shouldOpenStream: false,
         aborted: false,
         skippedStale: false,
-        endpointStatus,
+        endpointStatus: apiEndpointStatus,
         rows: [],
         rankingsByPeriod: emptyPeriodRankings,
         statsByPeriod: emptyPeriodStats,
@@ -528,7 +636,7 @@ export async function resolveInitialSnapshot(options: {
         stats: emptyStats,
         meta: {
           ...currentMeta,
-          endpointStatus,
+          endpointStatus: apiEndpointStatus,
           streamConnectionStatus: 'OFFLINE',
           dataStatus: nextStatus,
           dataSourceMode: nextStatus,
@@ -553,12 +661,12 @@ export async function resolveInitialSnapshot(options: {
       })
     ) {
       return {
-        sourceMode: currentMeta.dataSourceMode,
+        sourceMode: nextMeta.dataSourceMode,
         backendReachable: false,
         shouldOpenStream: false,
         aborted: false,
         skippedStale: true,
-        endpointStatus,
+        endpointStatus: apiEndpointStatus,
         rows: [],
         rankingsByPeriod: emptyPeriodRankings,
         statsByPeriod: emptyPeriodStats,
@@ -567,7 +675,7 @@ export async function resolveInitialSnapshot(options: {
         stats: emptyStats,
         meta: {
           ...currentMeta,
-          endpointStatus,
+          endpointStatus: apiEndpointStatus,
           streamConnectionStatus: 'DISCONNECTED',
         },
       };
@@ -588,8 +696,8 @@ export async function resolveInitialSnapshot(options: {
 
     let nextMeta: StatusMeta = {
       ...EMPTY_META,
-      endpointStatus,
-      streamConnectionStatus: 'DISCONNECTED',
+      endpointStatus: apiEndpointStatus,
+      streamConnectionStatus: 'OFFLINE',
       exportMeta,
       lastError: null,
     };
@@ -635,7 +743,7 @@ export async function resolveInitialSnapshot(options: {
       shouldOpenStream: false,
       aborted: false,
       skippedStale: false,
-      endpointStatus,
+      endpointStatus: apiEndpointStatus,
       rows: sanitizedRows,
       rankingsByPeriod: periodResult.rankingsByPeriod,
       statsByPeriod: periodResult.statsByPeriod,
@@ -657,13 +765,20 @@ export async function resolveInitialSnapshot(options: {
       ? 'File /rankings.json tidak ditemukan (HTTP 404).'
       : staticRes.error || 'Data ranking tidak tersedia.';
 
+  const fallbackEndpointStatus: EndpointStatusMap = {
+    ranking: 'ERROR',
+    system: 'ERROR',
+    market: 'ERROR',
+    health: 'ERROR',
+  };
+
   return {
     sourceMode: fallbackStatus,
     backendReachable: false,
     shouldOpenStream: false,
     aborted: false,
     skippedStale: false,
-    endpointStatus,
+    endpointStatus: fallbackEndpointStatus,
     rows: [],
     rankingsByPeriod: emptyPeriodRankings,
     statsByPeriod: emptyPeriodStats,
@@ -672,7 +787,7 @@ export async function resolveInitialSnapshot(options: {
     stats: emptyStats,
     meta: {
       ...currentMeta,
-      endpointStatus,
+      endpointStatus: fallbackEndpointStatus,
       streamConnectionStatus: 'OFFLINE',
       dataStatus: fallbackStatus,
       dataSourceMode: fallbackStatus,
