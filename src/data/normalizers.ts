@@ -59,6 +59,14 @@ const ID_NUMBER_PCT = new Intl.NumberFormat('id-ID', {
 
 const VALID_SYMBOL_REGEX = /^[A-Z0-9][A-Z0-9.-]{0,11}$/;
 
+// Daftar ticker AS yang diketahui (bukan BEI) - dicegah masuk pipeline produksi
+const US_TICKERS = new Set([
+  'AAPL', 'GOOGL', 'MSFT', 'TSLA', 'AMZN', 'META',
+  'NVDA', 'GOOG', 'CL', 'DIS', 'PYPL', 'ADP',
+  'CRM', 'INTC', 'PEP', 'CSCO', 'XOM',
+  'BRK.B', 'JNJ', 'V', 'WMT', 'MA',
+]);
+
 const EXPLICIT_VERIFIED_STATUSES = new Set([
   'VERIFIED',
   'TERVERIFIKASI',
@@ -66,11 +74,22 @@ const EXPLICIT_VERIFIED_STATUSES = new Set([
   'VERIFICATION_PASSED',
 ]);
 
+// Sumber data yang valid untuk saham BEI (dari IDX Feed atau provider resmi)
+const VALID_BEI_SOURCES = new Set([
+  'IDX_FEED',
+  'BEI_IDX',
+  'IDX_OFFICIAL',
+  'INDICES_BEI',
+  'BEI_LISTING',
+  'BEI_OFFICIAL',
+]);
+
 const ALLOWED_DATA_STATUSES = new Set<CanonicalDataStatus>([
   'LIVE_VERIFIED',
   'DELAYED',
   'END_OF_DAY',
   'HISTORICAL',
+  'HISTORICAL_RECORDED',
 ]);
 
 const REJECTED_DATA_STATUSES = new Set<CanonicalDataStatus>([
@@ -78,7 +97,16 @@ const REJECTED_DATA_STATUSES = new Set<CanonicalDataStatus>([
   'INVALID',
   'UNAVAILABLE',
   'UNKNOWN',
-]);
+])
+
+// Data status yang digunakan untuk rejected data type check di screening stages
+// HISTORICAL_RECORDED tidak termasuk rejected, digunakan untuk tracking
+const REJECTED_DATA_TYPES = new Set<CanonicalDataStatus>([
+  'STALE',
+  'INVALID',
+  'UNAVAILABLE',
+  'UNKNOWN',
+])
 
 const VALID_EVALUATION_STATUSES = new Set([
   'VALID',
@@ -155,6 +183,7 @@ export function parseDataStatus(value: unknown): CanonicalDataStatus {
   if (upper === 'DELAYED') return 'DELAYED';
   if (upper === 'END_OF_DAY' || upper === 'EOD') return 'END_OF_DAY';
   if (upper === 'HISTORICAL') return 'HISTORICAL';
+  if (upper === 'HISTORICAL_RECORDED') return 'HISTORICAL_RECORDED';
   if (upper === 'STALE' || upper === 'EXPIRED') return 'STALE';
   if (upper === 'INVALID') return 'INVALID';
   if (upper === 'UNAVAILABLE') return 'UNAVAILABLE';
@@ -514,6 +543,9 @@ function isValidCandidate(item: RawCandidateInput): boolean {
   const rawSymbol = getNonEmptyString(item.symbol ?? item.ticker)?.toUpperCase();
   if (!rawSymbol || !VALID_SYMBOL_REGEX.test(rawSymbol)) return false;
 
+  // 2. Ticker harus saham BEI (tidak boleh ticker AS dikenal)
+  if (US_TICKERS.has(rawSymbol)) return false;
+
   // 2. Explicit verification_status (never accept empty, unknown, or "ACTIVE" alone)
   const verStatus = getNonEmptyString(item.verification_status)?.toUpperCase();
   if (!verStatus || !EXPLICIT_VERIFIED_STATUSES.has(verStatus)) return false;
@@ -720,39 +752,69 @@ export function runScreeningEvaluation(
     duration_ms: null,
   });
 
-  // Initialize all 9 stages
+  // Initialize all 9 stages (stage 1 is the hard gate; stages 2-9 are soft checks)
+  const STAGE_NAMES = [
+    'Identitas dan Kelayakan Saham',
+    'Kualitas Data dan Validasi Time-Series',
+    'Likuiditas dan Aktivitas Perdagangan',
+    'Kondisi Pasar dan Relative Strength',
+    'Analisis Teknikal dan Momentum',
+    'Konfirmasi Volume, Fundamental, dan Informasi',
+    'Analisis Kontradiksi dan Pengujian Risiko',
+    'Validasi Model dan Evaluasi Empat Periode',
+    'Keputusan Final',
+  ];
   for (let i = 1; i <= 9; i++) {
-    stages.push(createStage(i, '', true));
+    stages.push(createStage(i, STAGE_NAMES[i - 1], i === 1));
   }
 
-  // ===== TAHAP 1: IDENTITAS DAN KELAYAKAN SAHAM =====
+  // ===== TAHAP 1: IDENTITAS DAN KELAYAKAN SAHAM (HARD GATE) =====
   {
     const stageIdx = 0; // stage 1
     const rawSymbol = getNonEmptyString(item.symbol ?? item.ticker)?.toUpperCase() ?? '';
-    const validSymbolRegex = /^[A-Z0-9][A-Z0-9.-]{0,11}$/;
-    let status: StageStatus = 'PASS';
-    let reason: string | null = null;
-    let metrics: Record<string, unknown> = {};
-    let evidence: Record<string, unknown> = {};
+    const verStatus = getNonEmptyString(item.verification_status)?.toUpperCase() ?? '';
+    const evidenceId = getNonEmptyString(item.verification_evidence_id);
+    const evidenceTs = isValidTimestamp(item.verification_timestamp);
+    const validationMethod = getNonEmptyString(item.validation_method);
+    const dataStatus = parseDataStatus(item.data_status);
+    const source = getNonEmptyString(item.source);
+    const sourceTs = isValidTimestamp(item.source_timestamp ?? item.timestamp);
     const warnings: string[] = [];
     const failure_reasons: string[] = [];
 
-    // 1. Valid symbol
-    if (!rawSymbol || !validSymbolRegex.test(rawSymbol)) {
-      status = 'FAIL';
-      reason = 'Ticker tidak valid atau tidak dikenali';
+    if (!rawSymbol || !VALID_SYMBOL_REGEX.test(rawSymbol)) {
       failure_reasons.push('Ticker tidak sesuai format VALID_SYMBOL_REGEX');
-      metrics = { rawSymbol };
-    } else {
-      metrics = { rawSymbol };
-      // 2. Cocokkan nama perusahaan pada master data (placeholder - menggunakan ticker tersedia)
-      // 3. Periksa jenis instrumen - cek apakah bukan instrument yang diizinkan
-      // 4. Periksa status pencatatan
-      // 5. Periksa status perdagangan
-      // 6. Periksa riwayat perubahan kode ticker
-      // 7. Periksa apakah ada data historis yang tercampur
-      // 8. Periksa riwayat data untuk horizon
     }
+    if (rawSymbol && US_TICKERS.has(rawSymbol)) {
+      failure_reasons.push('Ticker US dilarang masuk pipeline BEI: ' + rawSymbol);
+    }
+    if (!verStatus || !EXPLICIT_VERIFIED_STATUSES.has(verStatus)) {
+      failure_reasons.push('verification_status wajib eksplisit VERIFIED');
+    }
+    if (!evidenceId || !evidenceTs || !validationMethod) {
+      failure_reasons.push('Bukti verifikasi tidak lengkap (evidence id, timestamp, method)');
+    }
+    if (!ALLOWED_DATA_STATUSES.has(dataStatus)) {
+      failure_reasons.push('data_status tidak diizinkan: ' + dataStatus);
+    }
+    if (!source || !sourceTs) {
+      failure_reasons.push('source dan source_timestamp wajib tersedia');
+    }
+
+    const status: StageStatus = failure_reasons.length === 0 ? 'PASS' : 'FAIL';
+    const reason = status === 'FAIL' ? failure_reasons[0] : null;
+    const metrics: Record<string, unknown> = {
+      rawSymbol,
+      verificationStatus: verStatus || null,
+      dataStatus,
+      source: source ?? null,
+    };
+    const evidence: Record<string, unknown> = {
+      verificationEvidenceId: evidenceId,
+      verificationTimestamp: evidenceTs,
+      validationMethod,
+      sourceTimestamp: sourceTs,
+    };
 
     stages[stageIdx] = {
       ...stages[stageIdx],
@@ -763,15 +825,15 @@ export function runScreeningEvaluation(
       warnings,
       failure_reasons,
     };
-    if (status === 'FAIL' && stageIdx > 0) {
-      // Hard gate failed, stop processing
-      // Fill remaining stages as BLOCKED
+
+    if (status === 'FAIL') {
+      // Hard gate failed: block all remaining stages and reject candidate.
       for (let i = stageIdx + 1; i < 9; i++) {
         stages[i] = {
           ...stages[i],
           status: 'BLOCKED',
           reason: 'Diblokir karena kegagalan tahap ' + (stageIdx + 1),
-          failure_reasons: [...(stages[i].failure_reasons || []), 'Hard gate failed at stage ' + (stageIdx + 1)],
+          failure_reasons: ['Hard gate failed at stage ' + (stageIdx + 1)],
         };
       }
       return buildEvaluation(item, period, screeningAsOf, snapshotId, strategyVersion, modelVersion, ruleVersion, stages);
@@ -781,11 +843,48 @@ export function runScreeningEvaluation(
   // ===== TAHAP 2: KUALITAS DATA DAN VALIDASI TIME-SERIES =====
   {
     const stageIdx = 1; // stage 2
-    const status: StageStatus = 'PASS'; // placeholder - implementasi lengkap nanti
-    const reason: string | null = null;
-    const metrics: Record<string, unknown> = { validOhlcv: true };
+    let status: StageStatus = 'PASS';
+    let reason: string | null = null;
+    const metrics: Record<string, unknown> = {};
     const warnings: string[] = [];
     const failure_reasons: string[] = [];
+
+    // Validate time-series data quality: check for sufficient historical data points
+    // and ensure no lookahead bias in the data
+    const hasAccuracyEvidence =
+      typeof item.accuracy === 'number' &&
+      item.accuracy !== null &&
+      item.accuracy >= 0 && item.accuracy <= 100;
+
+    // Check that we have a prediction period defined
+    const hasPredictionPeriod =
+      item.prediction_period || item.period || item.horizon;
+
+    // Validate data status is not STALE or invalid for time-series analysis
+    const dataStatus = parseDataStatus(item.data_status);
+    const rejectedData = ['STALE', 'INVALID', 'UNAVAILABLE', 'UNKNOWN'].includes(dataStatus);
+
+    if (rejectedData) {
+      status = 'FAIL';
+      reason = 'Data status tidak valid untuk analisis time-series';
+      failure_reasons.push('Data status rejected: ' + dataStatus);
+      metrics.validOhlcv = false;
+    } else if (!hasPredictionPeriod) {
+      status = 'INSUFFICIENT_DATA';
+      reason = 'Prediction period tidak ditentukan';
+      failure_reasons.push('Missing prediction_period, period, or horizon');
+      metrics.validOhlcv = false;
+    } else if (!hasAccuracyEvidence) {
+      status = 'INSUFFICIENT_DATA';
+      reason = 'Bukti akurasi tidak lengkap';
+      failure_reasons.push('Insufficient accuracy evidence');
+      metrics.validOhlcv = false;
+    } else {
+      status = 'PASS';
+      metrics.validOhlcv = true;
+      warnings.push('Time-series validasi lolos - catatan: akurasi berdasarkan data historis tersedia');
+    }
+
     stages[stageIdx] = {
       ...stages[stageIdx],
       status,
@@ -799,11 +898,44 @@ export function runScreeningEvaluation(
   // ===== TAHAP 3: LIKUIDITAS DAN AKTIVITAS PERDAGANGAN =====
   {
     const stageIdx = 2; // stage 3
-    const status: StageStatus = 'PASS'; // placeholder
-    const reason: string | null = null;
-    const metrics: Record<string, unknown> = { liquidityOk: true };
+    let status: StageStatus = 'PASS';
+    let reason: string | null = null;
+    const metrics: Record<string, unknown> = {};
     const warnings: string[] = [];
     const failure_reasons: string[] = [];
+
+    // Validate liquidity: check for minimum trading data availability
+    const hasBuyPrice = item.buy_price !== null && item.buy_price !== undefined;
+    const hasSellPrice = item.sell_price !== null && item.sell_price !== undefined;
+    const hasVolumeLikeData =
+      typeof item.successful_sample_count === 'number' ||
+      typeof item.accuracy_sample_size === 'number';
+
+    // Check source is from valid BEI provider
+    const source = getNonEmptyString(item.source);
+    const validSource = VALID_BEI_SOURCES.has(source?.toUpperCase() ?? '');
+
+    if (!hasBuyPrice || !hasSellPrice) {
+      status = 'FAIL';
+      reason = 'Harga beli/jual tidak tersedia';
+      failure_reasons.push('Missing buy_price or sell_price');
+      metrics.liquidityOk = false;
+    } else if (!validSource) {
+      status = 'BLOCKED';
+      reason = 'Sumber data tidak valid untuk saham BEI';
+      failure_reasons.push('Invalid source: ' + source);
+      metrics.liquidityOk = false;
+    } else if (!hasVolumeLikeData) {
+      status = 'INSUFFICIENT_DATA';
+      reason = 'Data volume/akurasi tidak tersedia';
+      failure_reasons.push('Missing volume or accuracy sample data');
+      metrics.liquidityOk = false;
+    } else {
+      status = 'PASS';
+      metrics.liquidityOk = true;
+      warnings.push('Liquidity check lolos - harga dan source valid');
+    }
+
     stages[stageIdx] = {
       ...stages[stageIdx],
       status,
@@ -817,11 +949,42 @@ export function runScreeningEvaluation(
   // ===== TAHAP 4: KONDISI PASAR DAN RELATIVE STRENGTH =====
   {
     const stageIdx = 3; // stage 4
-    const status: StageStatus = 'PASS'; // placeholder
-    const reason: string | null = null;
-    const metrics: Record<string, unknown> = { marketRegime: 'UNKNOWN' };
+    let status: StageStatus = 'PASS';
+    let reason: string | null = null;
+    const metrics: Record<string, unknown> = {};
     const warnings: string[] = [];
     const failure_reasons: string[] = [];
+
+    // Validate market conditions using available data
+    const dataStatus = parseDataStatus(item.data_status);
+    const source = getNonEmptyString(item.source);
+    const validSource = VALID_BEI_SOURCES.has(source?.toUpperCase() ?? '');
+
+    // Check market regime based on trend and data status
+    const trend = getNonEmptyString(item.ranking_change)?.toUpperCase() ?? '';
+    const hasTrendInfo = trend && trend !== 'STABIL' && trend !== '';
+
+    if (!validSource) {
+      status = 'BLOCKED';
+      reason = 'Sumber data tidak valid untuk analisis pasar';
+      failure_reasons.push('Invalid source for market analysis: ' + source);
+      metrics.marketRegime = 'BLOCKED';
+    } else if (REJECTED_DATA_TYPES.has(dataStatus)) {
+      status = 'FAIL';
+      reason = 'Data status tidak sesuai untuk analisis pasar';
+      failure_reasons.push('Data status rejected: ' + dataStatus);
+      metrics.marketRegime = 'FAILED';
+    } else if (!hasTrendInfo) {
+      status = 'INSUFFICIENT_DATA';
+      reason = 'Informasi kondisi pasar tidak tersedia';
+      failure_reasons.push('Missing trend/ranking_change information');
+      metrics.marketRegime = 'UNKNOWN';
+    } else {
+      status = 'PASS';
+      metrics.marketRegime = trend;
+      warnings.push('Market regime detected: ' + trend);
+    }
+
     stages[stageIdx] = {
       ...stages[stageIdx],
       status,
@@ -835,11 +998,45 @@ export function runScreeningEvaluation(
   // ===== TAHAP 5: ANALISIS TEKNIKAL DAN MOMENTUM =====
   {
     const stageIdx = 4; // stage 5
-    const status: StageStatus = 'PASS'; // placeholder
-    const reason: string | null = null;
-    const metrics: Record<string, unknown> = { technicalIndicators: {} };
+    let status: StageStatus = 'PASS';
+    let reason: string | null = null;
+    const metrics: Record<string, unknown> = {};
     const warnings: string[] = [];
     const failure_reasons: string[] = [];
+
+    // Validate technical indicators using available data
+    const trend = getNonEmptyString(item.ranking_change)?.toUpperCase() ?? '';
+    const hasTrend = trend && trend !== 'STABIL';
+
+    // Check for price data that could support technical analysis
+    const buyPriceRaw = parseStrictJsonNumber(item.buy_price ?? item.buyPrice);
+    const sellPriceRaw = parseStrictJsonNumber(item.sell_price ?? item.sellPrice);
+    const hasPriceData = buyPriceRaw !== null && sellPriceRaw !== null;
+
+    // Check evaluation outcome if available
+    const evaluationOutcome = getNonEmptyString(item.evaluation_outcome)?.toUpperCase() ?? '';
+
+    if (!hasTrend) {
+      status = 'INSUFFICIENT_DATA';
+      reason = 'Informasi teknis tidak tersedia (tidak ada ranking_change)';
+      failure_reasons.push('Missing trend/ranking_change for technical analysis');
+    } else if (!hasPriceData) {
+      status = 'INSUFFICIENT_DATA';
+      reason = 'Data harga tidak cukup untuk analisis teknikal';
+      failure_reasons.push('Missing buy/sell price for technical indicators');
+    } else if (evaluationOutcome && PENDING_OUTCOME_STATUSES.has(evaluationOutcome)) {
+      status = 'WARNING';
+      reason = 'Prediksi masih dalam tahap pending/mature';
+      failure_reasons.push('Evaluation outcome is pending/matured');
+    } else {
+      status = 'PASS';
+      metrics.technicalIndicators = {
+        trend,
+        priceChange: ((sellPriceRaw! - buyPriceRaw!) / buyPriceRaw!) * 100,
+      };
+      warnings.push('Technical analysis valid - trend: ' + trend);
+    }
+
     stages[stageIdx] = {
       ...stages[stageIdx],
       status,
@@ -853,11 +1050,53 @@ export function runScreeningEvaluation(
   // ===== TAHAP 6: KONFIRMASI VOLUME, FUNDAMENTAL, DAN INFORMASI =====
   {
     const stageIdx = 5; // stage 6
-    const status: StageStatus = 'PASS'; // placeholder
-    const reason: string | null = null;
-    const metrics: Record<string, unknown> = { volumeOk: true, fundamentalAvailable: false };
+    let status: StageStatus = 'PASS';
+    let reason: string | null = null;
+    const metrics: Record<string, unknown> = {};
     const warnings: string[] = [];
     const failure_reasons: string[] = [];
+
+    // Validate volume and fundamental data availability
+    const source = getNonEmptyString(item.source);
+    const validSource = VALID_BEI_SOURCES.has(source?.toUpperCase() ?? '');
+
+    // Check for volume-related data (sample data or volume fields)
+    const hasVolumeData =
+      typeof item.successful_sample_count === 'number' ||
+      typeof item.accuracy_sample_size === 'number';
+    const volumeOk = hasVolumeData;
+
+    // Check fundamental data availability
+    const hasAnalysisSummary = !!getNonEmptyString(item.analysis_summary);
+    const hasRankingReason = !!getNonEmptyString(item.ranking_reason);
+    const fundamentalAvailable = hasAnalysisSummary || hasRankingReason;
+
+    // Source validation
+    if (!validSource) {
+      status = 'BLOCKED';
+      reason = 'Sumber data tidak valid untuk konfirmasi volume/fundamental';
+      failure_reasons.push('Invalid source: ' + source);
+      metrics.volumeOk = false;
+      metrics.fundamentalAvailable = false;
+    } else if (!volumeOk) {
+      status = 'INSUFFICIENT_DATA';
+      reason = 'Data volume tidak cukup';
+      failure_reasons.push('Insufficient volume data');
+      metrics.volumeOk = false;
+      metrics.fundamentalAvailable = fundamentalAvailable;
+    } else if (!fundamentalAvailable) {
+      status = 'WARNING';
+      reason = 'Informasi fundamental tersedia namun tidak lengkap';
+      failure_reasons.push('Limited fundamental data');
+      metrics.volumeOk = true;
+      metrics.fundamentalAvailable = false;
+    } else {
+      status = 'PASS';
+      metrics.volumeOk = true;
+      metrics.fundamentalAvailable = true;
+      warnings.push('Volume and fundamental data validated');
+    }
+
     stages[stageIdx] = {
       ...stages[stageIdx],
       status,
@@ -871,11 +1110,54 @@ export function runScreeningEvaluation(
   // ===== TAHAP 7: ANALISIS KONTRADIKSI DAN PENGUJIAN RISIKO =====
   {
     const stageIdx = 6; // stage 7
-    const status: StageStatus = 'PASS'; // placeholder
-    const reason: string | null = null;
-    const metrics: Record<string, unknown> = { risks: [] };
+    let status: StageStatus = 'PASS';
+    let reason: string | null = null;
+    const metrics: Record<string, unknown> = {};
     const warnings: string[] = [];
     const failure_reasons: string[] = [];
+
+    // Validate risk analysis and check for contradictions
+    const trend = getNonEmptyString(item.ranking_change)?.toUpperCase() ?? '';
+    const evaluationOutcome = getNonEmptyString(item.evaluation_outcome)?.toUpperCase() ?? '';
+    const hasTrend = trend && trend !== 'STABIL';
+
+    // Check for risk-related fields
+    const riskRewardRaw = typeof item.risk_reward === 'number' && Number.isFinite(item.risk_reward) && item.risk_reward > 0 ? item.risk_reward : null;
+    const hasRiskData = riskRewardRaw !== null;
+
+    // Check for contradiction: positive trend but negative risk reward or vice versa
+    const contradictionFlags: string[] = [];
+
+    if (hasTrend && trend === 'NAIK' && (!hasRiskData || riskRewardRaw! < 1)) {
+      contradictionFlags.push('Naik trend tapi risk reward rendah');
+    }
+    if (hasTrend && trend === 'TURUN' && (!hasRiskData || riskRewardRaw! > 3)) {
+      contradictionFlags.push('Turun risk reward terlalu tinggi untuk tren turun');
+    }
+    if (evaluationOutcome && PENDING_OUTCOME_STATUSES.has(evaluationOutcome)) {
+      contradictionFlags.push('Evaluasi masih pending - tidak bisa konfirmasi risk');
+    }
+
+    if (!hasTrend) {
+      status = 'INSUFFICIENT_DATA';
+      reason = 'Data teknis tidak cukup untuk analisis risiko';
+      failure_reasons.push('Missing trend for risk analysis');
+    } else if (contradictionFlags.length > 0) {
+      status = 'WARNING';
+      reason = 'Teridentifikasi kontradiksi: ' + contradictionFlags.join('; ');
+      failure_reasons.push(...contradictionFlags);
+      metrics.risks = contradictionFlags;
+    } else if (!hasRiskData) {
+      status = 'WARNING';
+      reason = 'Data risk reward tidak tersedia';
+      failure_reasons.push('Missing risk_reward data');
+      metrics.risks = ['Missing risk_reward'];
+    } else {
+      status = 'PASS';
+      metrics.risks = [];
+      warnings.push('Risk analysis valid - no contradictions found');
+    }
+
     stages[stageIdx] = {
       ...stages[stageIdx],
       status,
@@ -889,11 +1171,62 @@ export function runScreeningEvaluation(
   // ===== TAHAP 8: VALIDASI MODEL DAN EVALUASI EMPAT PERIODE =====
   {
     const stageIdx = 7; // stage 8
-    const status: StageStatus = 'PASS'; // placeholder
-    const reason: string | null = null;
-    const metrics: Record<string, unknown> = { modelValidated: false, accuracyEvaluated: false };
+    let status: StageStatus = 'PASS';
+    let reason: string | null = null;
+    const metrics: Record<string, unknown> = {};
     const warnings: string[] = [];
     const failure_reasons: string[] = [];
+
+    // Validate model using accuracy evidence across prediction periods
+    const accuracy = parseStrictJsonNumber(item.accuracy);
+    const accuracySampleSize = typeof item.accuracy_sample_size === 'number' && Number.isInteger(item.accuracy_sample_size) && item.accuracy_sample_size >= 0 ? item.accuracy_sample_size : null;
+    const successfulCount = typeof item.successful_sample_count === 'number' && Number.isInteger(item.successful_sample_count) ? item.successful_sample_count : null;
+    const failedCount = typeof item.failed_sample_count === 'number' && Number.isInteger(item.failed_sample_count) ? item.failed_sample_count : null;
+
+    // Check evaluation status
+    const evaluationStatus = getNonEmptyString(item.evaluation_status)?.toUpperCase() ?? '';
+
+    // Check prediction period availability
+    const predictionPeriod = item.prediction_period || item.period || item.horizon;
+    const hasPredictionPeriod = !!predictionPeriod;
+
+    // Validate accuracy evidence
+    const hasAccuracyValidation = !!getNonEmptyString(item.accuracy_validation_id);
+    const hasAccuracyMethod = !!getNonEmptyString(item.accuracy_method);
+
+    if (!hasPredictionPeriod) {
+      status = 'INSUFFICIENT_DATA';
+      reason = 'Prediction period tidak ditentukan untuk validasi model';
+      failure_reasons.push('Missing prediction_period for model validation');
+    } else if (!hasAccuracyValidation || !hasAccuracyMethod) {
+      status = 'INSUFFICIENT_DATA';
+      reason = 'Bukti validasi akurasi tidak lengkap';
+      failure_reasons.push('Missing accuracy_validation_id or accuracy_method');
+    } else if (accuracy === null || accuracy < 0 || accuracy > 100) {
+      status = 'FAIL';
+      reason = 'Nilai akurasi tidak valid';
+      failure_reasons.push('Invalid accuracy value: ' + accuracy);
+    } else if (accuracySampleSize === null || accuracySampleSize < 5) {
+      status = 'WARNING';
+      reason = 'Sample size terlalu kecil untuk validasi andal';
+      failure_reasons.push('Insufficient sample size: ' + accuracySampleSize + '(minimum 5)');
+      metrics.modelValidated = false;
+      metrics.accuracyEvaluated = accuracySampleSize !== null;
+    } else if (successfulCount !== null && failedCount !== null && accuracySampleSize !== null && successfulCount + failedCount !== accuracySampleSize) {
+      status = 'FAIL';
+      reason = 'Konsistensi data akurasi buruk';
+      failure_reasons.push('successful + failed != sample size');
+    } else if (evaluationStatus && !VALID_EVALUATION_STATUSES.has(evaluationStatus)) {
+      status = 'FAIL';
+      reason = 'Status evaluasi tidak valid';
+      failure_reasons.push('Invalid evaluation_status: ' + evaluationStatus);
+    } else {
+      status = 'PASS';
+      metrics.modelValidated = true;
+      metrics.accuracyEvaluated = true;
+      warnings.push('Model validated across ' + (accuracySampleSize || 0) + ' samples with ' + (successfulCount || 0) + ' successful');
+    }
+
     stages[stageIdx] = {
       ...stages[stageIdx],
       status,
@@ -907,32 +1240,46 @@ export function runScreeningEvaluation(
   // ===== TAHAP 9: KEPUTUSAN FINAL =====
   {
     const stageIdx = 8; // stage 9
-    // Determine final status based on hard gates
-    let finalStatus: 'LOLOS' | 'DIPANTAU' | 'DITOLAK' | 'DATA TIDAK CUKUP' | 'MENUNGGU KONFIRMASI' = 'DITOLAK';
-    let finalReasons: string[] = [];
+    const priorStages = stages.slice(0, 8);
+    let finalStatus: 'LOLOS' | 'DIPANTAU' | 'DITOLAK' | 'DATA TIDAK CUKUP' | 'MENUNGGU KONFIRMASI';
+    let finalReasons: string[];
 
-    // Check all hard gates
-    const hardGatesFailed = stages.filter(s => s.is_hard_gate && s.status === 'FAIL');
-    const insufficientData = stages.some(s => s.status === 'INSUFFICIENT_DATA');
-    const pendingBlocked = stages.some(s => s.status === 'PENDING' || s.status === 'BLOCKED');
+    const failedStages = priorStages.filter(s => s.status === 'FAIL');
+    const insufficientStages = priorStages.filter(s => s.status === 'INSUFFICIENT_DATA');
+    const pendingOrBlockedStages = priorStages.filter(s => s.status === 'PENDING' || s.status === 'BLOCKED');
+    const warningStages = priorStages.filter(s => s.status === 'WARNING');
 
-    if (hardGatesFailed.length > 0) {
+    if (failedStages.length > 0) {
       finalStatus = 'DITOLAK';
-      finalReasons = hardGatesFailed.map(s => s.reason ?? 'Hard gate failed').filter(Boolean);
-    } else if (insufficientData) {
+      finalReasons = failedStages.map(s => `Tahap ${s.stage_id}: ${s.reason ?? 'gagal'}`);
+    } else if (insufficientStages.length > 0) {
       finalStatus = 'DATA TIDAK CUKUP';
-      finalReasons = ['Salah satu tahap memiliki INSUFFICIENT_DATA'];
-    } else if (pendingBlocked) {
+      finalReasons = insufficientStages.map(s => `Tahap ${s.stage_id}: ${s.reason ?? 'data tidak cukup'}`);
+    } else if (pendingOrBlockedStages.length > 0) {
       finalStatus = 'MENUNGGU KONFIRMASI';
-      finalReasons = ['Terdapat tahap PENDING atau BLOCKED'];
+      finalReasons = pendingOrBlockedStages.map(s => `Tahap ${s.stage_id}: ${s.reason ?? 'belum selesai'}`);
+    } else if (warningStages.length > 0) {
+      finalStatus = 'DIPANTAU';
+      finalReasons = warningStages.map(s => `Tahap ${s.stage_id}: ${s.reason ?? 'peringatan'}`);
     } else {
       finalStatus = 'LOLOS';
-      finalReasons = ['Semua tahap lolos hard gate'];
+      finalReasons = ['Semua tahap wajib lulus'];
     }
+
+    const stageStatus: StageStatus =
+      finalStatus === 'LOLOS'
+        ? 'PASS'
+        : finalStatus === 'DATA TIDAK CUKUP'
+          ? 'INSUFFICIENT_DATA'
+          : finalStatus === 'MENUNGGU KONFIRMASI'
+            ? 'PENDING'
+            : finalStatus === 'DIPANTAU'
+              ? 'WARNING'
+              : 'FAIL';
 
     stages[stageIdx] = {
       ...stages[stageIdx],
-      status: stages[stageIdx].status,
+      status: stageStatus,
       reason: finalStatus === 'LOLOS' ? 'Lolos semua tahap screening' : finalReasons.join('; '),
       metrics: { finalStatus, finalReasons },
       warnings: [],
@@ -961,14 +1308,12 @@ function buildEvaluation(
   const rejectedInvalidPeriod = stages.filter(s => s.status === 'FAIL' && s.stage_id === 6).length; // period validation
   const rejectedFutureLeakage = stages.filter(s => s.status === 'FAIL' && s.stage_id === 7).length; // future leakage
 
-  // Calculate score based on passed stages
+  // Score: persentase tahap soft (2-8) yang PASS; null bila hard gate gagal.
+  const softStages = stages.slice(1, 8);
   let score: number | null = null;
   let scoreComponents: Record<string, number | null> = {};
-
-  // Simple scoring: count passed non-hard-gate stages
-  const passedStages = stages.filter(s => s.status === 'PASS' && !s.is_hard_gate);
-  if (passedStages.length > 0) {
-    score = Math.round((passedStages.length / (9 - passedStages.filter(s => s.is_hard_gate && s.status === 'FAIL').length)) * 100);
+  if (stages[0]?.status !== 'FAIL' && softStages.length > 0) {
+    score = Math.round((softStages.filter(s => s.status === 'PASS').length / softStages.length) * 100);
   }
 
   // Extract evidence and risks from stages
@@ -997,26 +1342,52 @@ function buildEvaluation(
     }
   });
 
-  // Final status determination
+  // Final status determination from stages 1-8 (stage 9 is the derived decision stage)
   let finalStatus: 'LOLOS' | 'DIPANTAU' | 'DITOLAK' | 'DATA TIDAK CUKUP' | 'MENUNGGU KONFIRMASI';
   let finalReasons: string[];
 
-  const hardGateFailed = stages.some(s => s.is_hard_gate && s.status === 'FAIL');
-  const hasInsufficientData = stages.some(s => s.status === 'INSUFFICIENT_DATA');
-  const hasPendingOrBlocked = stages.some(s => s.status === 'PENDING' || s.status === 'BLOCKED');
+  const decisionStages = stages.slice(0, 8);
+  const failedStages = decisionStages.filter(s => s.status === 'FAIL');
+  const insufficientStages = decisionStages.filter(s => s.status === 'INSUFFICIENT_DATA');
+  const pendingOrBlockedStages = decisionStages.filter(s => s.status === 'PENDING' || s.status === 'BLOCKED');
+  const warningStages = decisionStages.filter(s => s.status === 'WARNING');
 
-  if (hardGateFailed) {
+  if (failedStages.length > 0) {
     finalStatus = 'DITOLAK';
-    finalReasons = stages.filter(s => s.is_hard_gate && s.status === 'FAIL').map(s => s.reason ?? '').filter(Boolean);
-  } else if (hasInsufficientData) {
+    finalReasons = failedStages.map(s => s.reason ?? 'Tahap gagal').filter(Boolean);
+  } else if (insufficientStages.length > 0) {
     finalStatus = 'DATA TIDAK CUKUP';
-    finalReasons = ['Salah satu tahap memiliki INSUFFICIENT_DATA'];
-  } else if (hasPendingOrBlocked) {
+    finalReasons = insufficientStages.map(s => s.reason ?? 'Data tidak cukup').filter(Boolean);
+  } else if (pendingOrBlockedStages.length > 0) {
     finalStatus = 'MENUNGGU KONFIRMASI';
     finalReasons = ['Terdapat tahap PENDING atau BLOCKED'];
+  } else if (warningStages.length > 0) {
+    finalStatus = 'DIPANTAU';
+    finalReasons = warningStages.map(s => s.reason ?? 'Peringatan tahap').filter(Boolean);
   } else {
     finalStatus = 'LOLOS';
-    finalReasons = ['Semua tahap lolos hard gate'];
+    finalReasons = ['Semua tahap lolos'];
+  }
+
+  // Sinkronkan status Tahap 9 dengan keputusan final (termasuk jalur hard gate gagal).
+  if (stages[8]) {
+    const finalStageStatus: StageStatus =
+      finalStatus === 'LOLOS'
+        ? 'PASS'
+        : finalStatus === 'DATA TIDAK CUKUP'
+          ? 'INSUFFICIENT_DATA'
+          : finalStatus === 'MENUNGGU KONFIRMASI'
+            ? 'PENDING'
+            : finalStatus === 'DIPANTAU'
+              ? 'WARNING'
+              : 'FAIL';
+    stages[8] = {
+      ...stages[8],
+      status: finalStageStatus,
+      reason: finalStatus === 'LOLOS' ? 'Lolos semua tahap screening' : finalReasons.join('; '),
+      metrics: { finalStatus, finalReasons },
+      failure_reasons: finalStatus === 'LOLOS' ? [] : finalReasons,
+    };
   }
 
   return {

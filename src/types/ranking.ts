@@ -21,6 +21,7 @@ export type CanonicalDataStatus =
   | 'DELAYED'
   | 'END_OF_DAY'
   | 'HISTORICAL'
+  | 'HISTORICAL_RECORDED'
   | 'STALE'
   | 'INVALID'
   | 'UNAVAILABLE'
@@ -44,6 +45,7 @@ export interface PeriodRankingStats {
   rejectedInvalidPeriod: number;
   rejectedInvalidPrice: number;
   rejectedFutureLeakage: number;
+  sourceTimestamp?: string | null;
 }
 
 export type PeriodRankingsMap<T = CandidateRow> = Record<PredictionPeriod, T[]>;
@@ -181,6 +183,10 @@ export interface RawStatusMeta {
     buy_fee_pct?: number | null;
     sell_fee_pct?: number | null;
   } | null;
+  snapshot_id?: string | null;
+  strategy_version?: string | null;
+  model_version?: string | null;
+  rule_version?: string | null;
 }
 
 export interface RawExportMeta {
