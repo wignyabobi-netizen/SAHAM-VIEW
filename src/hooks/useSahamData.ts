@@ -276,7 +276,9 @@ export async function resolveInitialSnapshot(options: {
   const emptyStats: SnapshotStats = { totalReceived: 0, verifiedCount: 0, rejectedCount: 0 };
 
   // Priority 1: Try /data.json first (primary source for live updates)
-  const dataRes = await fetchJsonEndpoint(`${baseUrl}/data.json`, options.signal, fetchFn);
+  // Use relative path for production, baseUrl for local dev
+  const dataUrl = baseUrl ? `${baseUrl}/data.json` : '/data.json';
+  const dataRes = await fetchJsonEndpoint(dataUrl, options.signal, fetchFn);
 
   const emptyPeriodRankings = createEmptyPeriodRankings();
   const emptyPeriodStats = createEmptyPeriodStatsMap();
