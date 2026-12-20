@@ -46,6 +46,7 @@ export function TerminalFooter({
               ? ''
               : ' • DATA BELUM TERSEDIA'}
             {coverage.error ? ` • ALASAN: ${coverage.error}` : ''}
+          {meta.dataSourceStatus === 'UNAVAILABLE' && <span title="Data sedang tidak tersedia dari provider" className="text-[--text-on-surface-variant/opacity_60 text-xs]">• DATA TIDAK TERSEDIA</span>}
           </span>
         ) : null}
         <span id="ftr-count" className="tabular-nums uppercase whitespace-nowrap shrink-0">
