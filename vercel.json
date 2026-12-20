@@ -1,10 +1,11 @@
 {
-  "outputDirectory": "dist",
   "framework": "vite",
-  "routes": [
-    {
-      "src": "/^/(.*)$",
-      "dest": "/index.html"
-    }
+  "outputDirectory": "dist",
+  "rewrites": [
+    { "source": "/api/system/status", "destination": "/api/system_status" },
+    { "source": "/api/market/status", "destination": "/api/market_status" },
+    { "source": "/health", "destination": "/api/health" },
+    { "source": "/api/ranking/stream", "destination": "/api/ranking_stream" },
+    { "source": "/api/ranking/:symbol", "destination": "/api/ranking_detail?symbol=:symbol" }
   ]
 }

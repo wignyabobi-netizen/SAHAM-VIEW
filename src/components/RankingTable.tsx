@@ -39,7 +39,7 @@ function getCellAnimClass(dir?: ChangeDirection): string {
   return '';
 }
 
-function getEmptyStateMessage(
+export function getEmptyStateMessage(
   meta: StatusMeta,
   period: PredictionPeriod,
   periodStats: PeriodRankingStats
@@ -47,6 +47,24 @@ function getEmptyStateMessage(
   const periodLabel = PERIOD_LABELS[period].toUpperCase();
   if (meta.streamConnectionStatus === 'CONNECTING') {
     return 'MEMUAT DATA SAHAM-INTELLIGENCE...';
+  }
+  const coverage = meta.coverage;
+  if (coverage) {
+    const reason = coverage.error ?? meta.lastError ?? (coverage.partial ? coverage.note : null);
+    if (coverage.status === 'UNAVAILABLE') {
+      return reason
+        ? `DATA TIDAK TERSEDIA (UNAVAILABLE): ${reason.toUpperCase()}`
+        : 'DATA TIDAK TERSEDIA (UNAVAILABLE)';
+    }
+    if (coverage.status === 'PARTIAL' && reason) {
+      return `CAKUPAN PARSIAL (PARTIAL): ${reason.toUpperCase()}`;
+    }
+    if (coverage.status === 'EMPTY') {
+      return reason ? `DATA KOSONG (EMPTY): ${reason.toUpperCase()}` : `TIDAK ADA KANDIDAT UNTUK PERIODE ${periodLabel}`;
+    }
+    if (coverage.status === 'ERROR') {
+      return reason ? `ERROR DATA: ${reason.toUpperCase()}` : 'ERROR DATA SAHAM-INTELLIGENCE';
+    }
   }
   if (periodStats.totalReceived > 0 && periodStats.eligibleCount === 0) {
     return `TIDAK ADA KANDIDAT MEMENUHI SYARAT UNTUK PERIODE ${periodLabel}`;

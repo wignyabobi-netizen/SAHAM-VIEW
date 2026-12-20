@@ -321,3 +321,31 @@ test('Scenario 10: actual export metadata is preserved and stale snapshot does n
   assert.equal(staleRes.meta.exportMeta?.note, 'Data sudah kedaluwarsa.');
   assert.equal(getDataSourceLabel(staleRes.meta), 'DATA KEDALUWARSA');
 });
+
+test('Scenario 11: API EOD data is never labeled LIVE', async () => {
+  const fetchFn: FetchLike = async (url) => {
+    if (url === '/api/ranking') {
+      return jsonResponse({
+        ranking: [],
+        ranking_by_period: { '1D': [], '1W': [], '1M': [], '1Y': [] },
+        meta: {
+          supervisor_status: 'STANDBY',
+          market_status: 'CLOSED',
+          data_status: 'END_OF_DAY',
+          data_source_status: 'PUBLIC_EOD_SOURCE',
+          ranking_updated_at: '2026-12-20T04:00:00Z',
+          source_timestamp: '2026-12-18T02:00:00Z',
+        },
+      });
+    }
+    if (url === '/api/system/status') return jsonResponse({ supervisor_status: 'STANDBY' });
+    if (url === '/api/market/status') return jsonResponse({ market_status: 'CLOSED' });
+    if (url === '/health') return jsonResponse({ status: 'OK' });
+    return jsonResponse({}, 404);
+  };
+
+  const res = await resolveInitialSnapshot({ fetchFn });
+  assert.equal(res.meta.dataStatus, 'END_OF_DAY');
+  assert.notEqual(getDataSourceLabel(res.meta), 'DATA LIVE API');
+  assert.equal(getDataSourceLabel(res.meta), 'DATA API PUBLIK');
+});

@@ -5,6 +5,7 @@ import type {
   CanonicalDataStatus,
   CellChangeMap,
   ChangeDirection,
+  CoverageMeta,
   ExportMeta,
   MarketStatus,
   NormalizationResult,
@@ -35,6 +36,7 @@ export const EMPTY_META: StatusMeta = {
   dataSourceStatus: null,
   exportMeta: null,
   transactionCosts: null,
+  coverage: null,
   lastError: null,
   endpointStatus: {
     ranking: 'IDLE',
@@ -216,12 +218,80 @@ export function normalizeExportMeta(raw: unknown): ExportMeta | null {
   return { mode, status, exportedAt, note };
 }
 
+function readFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && /^-?\d+(\.\d+)?$/.test(value.trim())) {
+    const n = Number(value.trim());
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function readNonNegativeInt(value: unknown): number {
+  const n = readFiniteNumber(value);
+  return n !== null && n >= 0 ? Math.floor(n) : 0;
+}
+
+function readNullableNonNegativeInt(value: unknown): number | null {
+  const n = readFiniteNumber(value);
+  return n !== null && n >= 0 ? Math.floor(n) : null;
+}
+
+function readBoolean(value: unknown): boolean {
+  return value === true || value === 'true' || value === 1;
+}
+
+/** Normalizes coverage/progress metadata jujur dari backend; tidak mengarang angka. */
+export function normalizeCoverage(raw: unknown): CoverageMeta | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const scope = getNonEmptyString(r.scope)?.toUpperCase() ?? 'UNKNOWN';
+  const statusRaw = getNonEmptyString(r.status)?.toUpperCase() ?? 'UNKNOWN';
+  const status = ['FULL_COVERAGE', 'PARTIAL', 'UNAVAILABLE', 'EMPTY', 'ERROR'].includes(statusRaw)
+    ? statusRaw
+    : 'UNKNOWN';
+  const error = getNonEmptyString(r.error);
+  const errorCode = getNonEmptyString(r.error_code);
+  const note = getNonEmptyString(r.note);
+  const requested = readNonNegativeInt(r.batch_requested);
+  const processed = readNonNegativeInt(r.batch_processed);
+  const failed = readNonNegativeInt(r.batch_failed);
+  const sourcesRaw = Array.isArray(r.sources_used) ? r.sources_used : [];
+  const sourcesUsed = sourcesRaw.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+  const hasMore = readBoolean(r.has_more);
+  const universeTotal = readNullableNonNegativeInt(r.universe_total);
+  return {
+    scope,
+    status,
+    offset: readNullableNonNegativeInt(r.offset),
+    limit: readNullableNonNegativeInt(r.limit),
+    batchRequested: requested,
+    batchProcessed: processed,
+    batchFailed: failed,
+    universeTotal,
+    processedTotal: readNonNegativeInt(r.processed_total ?? processed),
+    failedTotal: readNonNegativeInt(r.failed_total ?? failed),
+    batchesCompleted: readNonNegativeInt(r.batches_completed),
+    nextOffset: readNullableNonNegativeInt(r.next_offset),
+    hasMore,
+    isFinalBatch: readBoolean(r.is_final_batch),
+    fullCoverage: readBoolean(r.full_coverage),
+    partial: r.partial === undefined ? status !== 'FULL_COVERAGE' : readBoolean(r.partial),
+    cycleComplete: readBoolean(r.cycle_complete),
+    error,
+    errorCode,
+    note,
+    sourcesUsed,
+  };
+}
+
 export function getDataSourceLabel(meta: StatusMeta): string {
   if (meta.dataStatus === 'STALE' || meta.dataSourceMode === 'STALE') {
     return 'DATA KEDALUWARSA';
   }
   if (meta.dataSourceMode === 'LIVE_API') {
-    return 'DATA LIVE API';
+    // Hanya status LIVE_VERIFIED yang boleh menampilkan klaim LIVE; data EOD/historical apa adanya.
+    return meta.dataStatus === 'LIVE_VERIFIED' ? 'DATA LIVE API' : 'DATA API PUBLIK';
   }
   if (meta.dataSourceMode === 'STATIC_EXPORT') {
     return 'DATA EKSPOR STATIS';
@@ -1479,6 +1549,11 @@ export function normalizeMeta(current: StatusMeta, patch?: RawStatusMeta): Statu
     }
   }
 
+  let nextCoverage = current.coverage;
+  if (patch.coverage !== undefined) {
+    nextCoverage = normalizeCoverage(patch.coverage);
+  }
+
   return {
     ...current,
     supervisorStatus: supRaw !== undefined ? parseSupervisorStatus(supRaw) : current.supervisorStatus,
@@ -1503,6 +1578,7 @@ export function normalizeMeta(current: StatusMeta, patch?: RawStatusMeta): Statu
         ? getNonEmptyString(sourceRaw)?.toUpperCase() ?? null
         : current.dataSourceStatus,
     transactionCosts: nextTransactionCosts,
+    coverage: nextCoverage,
     revision: nextRevision,
   };
 }
@@ -1527,6 +1603,34 @@ function areTransactionCostsEqual(
   return a.buyFeePct === b.buyFeePct && a.sellFeePct === b.sellFeePct;
 }
 
+function areCoverageEqual(a: CoverageMeta | null, b: CoverageMeta | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.scope === b.scope &&
+    a.status === b.status &&
+    a.offset === b.offset &&
+    a.limit === b.limit &&
+    a.batchRequested === b.batchRequested &&
+    a.batchProcessed === b.batchProcessed &&
+    a.batchFailed === b.batchFailed &&
+    a.universeTotal === b.universeTotal &&
+    a.processedTotal === b.processedTotal &&
+    a.failedTotal === b.failedTotal &&
+    a.batchesCompleted === b.batchesCompleted &&
+    a.nextOffset === b.nextOffset &&
+    a.hasMore === b.hasMore &&
+    a.isFinalBatch === b.isFinalBatch &&
+    a.fullCoverage === b.fullCoverage &&
+    a.partial === b.partial &&
+    a.cycleComplete === b.cycleComplete &&
+    a.error === b.error &&
+    a.errorCode === b.errorCode &&
+    a.note === b.note &&
+    a.sourcesUsed.join('|') === b.sourcesUsed.join('|')
+  );
+}
+
 export function areMetaEqual(a: StatusMeta, b: StatusMeta): boolean {
   return (
     a.supervisorStatus === b.supervisorStatus &&
@@ -1540,6 +1644,7 @@ export function areMetaEqual(a: StatusMeta, b: StatusMeta): boolean {
     a.dataSourceStatus === b.dataSourceStatus &&
     areExportMetaEqual(a.exportMeta, b.exportMeta) &&
     areTransactionCostsEqual(a.transactionCosts, b.transactionCosts) &&
+    areCoverageEqual(a.coverage, b.coverage) &&
     a.lastError === b.lastError &&
     a.revision === b.revision &&
     a.endpointStatus.ranking === b.endpointStatus.ranking &&

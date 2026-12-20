@@ -187,6 +187,9 @@ export interface RawStatusMeta {
   strategy_version?: string | null;
   model_version?: string | null;
   rule_version?: string | null;
+  coverage?: unknown;
+  sources_used?: unknown;
+  last_error?: string | null;
 }
 
 export interface RawExportMeta {
@@ -275,6 +278,30 @@ export interface NormalizationResult {
   rejectedCount: number;
 }
 
+export interface CoverageMeta {
+  scope: string;
+  status: string;
+  offset: number | null;
+  limit: number | null;
+  batchRequested: number;
+  batchProcessed: number;
+  batchFailed: number;
+  universeTotal: number | null;
+  processedTotal: number;
+  failedTotal: number;
+  batchesCompleted: number;
+  nextOffset: number | null;
+  hasMore: boolean;
+  isFinalBatch: boolean;
+  fullCoverage: boolean;
+  partial: boolean;
+  cycleComplete: boolean;
+  error: string | null;
+  errorCode: string | null;
+  note: string | null;
+  sourcesUsed: string[];
+}
+
 export interface StatusMeta {
   supervisorStatus: SupervisorStatus;
   streamConnectionStatus: StreamConnectionStatus;
@@ -287,6 +314,7 @@ export interface StatusMeta {
   dataSourceStatus: string | null;
   exportMeta: ExportMeta | null;
   transactionCosts: TransactionCostConfig | null;
+  coverage: CoverageMeta | null;
   lastError: string | null;
   endpointStatus: EndpointStatusMap;
   revision: number | null;

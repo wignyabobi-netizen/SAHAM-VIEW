@@ -20,6 +20,7 @@ export function TerminalFooter({
   const exportedAt = meta.exportMeta?.exportedAt ?? null;
   const exportNote = meta.exportMeta?.note ?? null;
   const periodLabel = PERIOD_LABELS[selectedPeriod].toUpperCase();
+  const coverage = meta.coverage;
 
   return (
     <footer className="sticky bottom-0 z-10 bg-background border-t border-outline px-md sm:px-lg pt-sm pb-[max(8px,env(safe-area-inset-bottom))]">
@@ -31,6 +32,22 @@ export function TerminalFooter({
           {exportNote && !meta.lastError ? ` • ${exportNote}` : ''}
           {meta.lastError ? ` • CATATAN: ${meta.lastError}` : ''}
         </span>
+        {coverage ? (
+          <span
+            id="ftr-progress"
+            className="uppercase leading-snug break-words min-w-0 tabular-nums"
+          >
+            PROGRES: {coverage.processedTotal}
+            {coverage.universeTotal !== null ? `/${coverage.universeTotal}` : ''} SAHAM
+            {coverage.batchesCompleted > 0 ? ` • BATCH: ${coverage.batchesCompleted}` : ''}
+            {` • CAKUPAN: ${coverage.status}`}
+            {coverage.partial ? ' (PARSIAL)' : ''}
+            {coverage.processedTotal > 0 || coverage.status !== 'UNAVAILABLE'
+              ? ''
+              : ' • DATA BELUM TERSEDIA'}
+            {coverage.error ? ` • ALASAN: ${coverage.error}` : ''}
+          </span>
+        ) : null}
         <span id="ftr-count" className="tabular-nums uppercase whitespace-nowrap shrink-0">
           {periodLabel}: {periodStats.eligibleCount}
           {showRejected ? ` • DITOLAK: ${periodStats.rejectedCount}` : ''}
