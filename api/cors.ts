@@ -2,7 +2,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 
 // Allowed origins for CORS
 const ALLOWED_ORIGINS = [
-  'https://saham-view-phf6.vercel.app',
+  'https://saham-view-bobi-m2m99psyf-bobi25.vercel.app',
   'https://saham-view.vercel.app',
   'http://localhost:5173',
   'http://localhost:3000',
