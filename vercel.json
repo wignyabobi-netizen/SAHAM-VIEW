@@ -7,6 +7,11 @@
     { "source": "/health", "destination": "/api/health" },
     { "source": "/api/ranking/stream", "destination": "/api/ranking_stream" },
     { "source": "/api/ranking/:symbol", "destination": "/api/ranking_detail?symbol=:symbol" },
-    { "source": "/data.json", "destination": "/api/data" }
+    { "source": "/api/ingest*", "destination": "/api/ingest" },
+    { "source": "/api/activity", "destination": "/api/activity" },
+    { "source": "/api/monitor/stream", "destination": "/api/monitor" },
+    { "source": "/api/monitor", "destination": "/api/monitor" },
+    { "source": "/api/rows", "destination": "/api/monitor" },
+    { "source": "/api/table", "destination": "/api/monitor" }
   ]
 }
