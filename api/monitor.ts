@@ -339,6 +339,88 @@ export default withCORS(async function handler(req: VercelRequest, res: VercelRe
   }
 });
 
+// SSE handler export - will be routed by vercel.json
+export const getMonitorStream = withCORS((req: VercelRequest, res: VercelResponse) => {
+  // Set SSE headers
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no'); // Disable nginx buffering
+
+  // Kirim event init
+  res.write('data: {"type": "init", "status": "connected"}\n\n');
+
+  // Set timeout for keep-alive (15 detik)
+  const keepAliveTimeout = setTimeout(() => {
+    try {
+      res.write('data: {"type": "keep-alive", "timestamp": "' + new Date().toISOString() + '"}\n\n');
+    } catch (e) {
+      // Connection already closed
+    }
+  }, 15000);
+
+  // Batas waktu koneksi SSE (30 menit)
+  const connectionTimeout = setTimeout(() => {
+    res.end();
+  }, 30 * 60 * 1000);
+
+  // Kirim data status saat ini saat koneksi dibuka
+  try {
+    initDataFile();
+    const data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    const rows = data.rows ? data.rows.slice(-20) : [];
+    res.write('data: {"type": "status", "rowCount": ' + (data.rows ? data.rows.length : 0) + ', "latestRows": ' + JSON.stringify(rows) + '}\n\n');
+  } catch (error) {
+    console.error('[SSE] gagal baca data awal:', error);
+    res.write('data: {"type": "status", "rowCount": 0}\n\n');
+  }
+
+  // Terima pesan dari klien (untuk request baru)
+  req.on('data', (chunk) => {
+    const message = chunk.toString();
+    console.log('[SSE] received:', message.substring(0, 100));
+  });
+
+  // Tutup koneksi saat klien putus
+  req.on('close', () => {
+    clearTimeout(keepAliveTimeout);
+    clearTimeout(connectionTimeout);
+    console.log('[SSE] client disconnected');
+  });
+
+  // Kirim data terbaru setiap 5 detik (polling fallback interval)
+  const pollInterval = setInterval(() => {
+    try {
+      initDataFile();
+      const data = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+      const rows = data.rows ? data.rows.slice(-20) : []; // Kirim 20 terbaru
+      if (rows.length > 0) {
+        res.write('data: {"type": "update", "rows": ' + JSON.stringify(rows) + '}\n\n');
+      } else {
+        res.write('data: {"type": "no-data"}\n\n');
+      }
+    } catch (error) {
+      console.error('[SSE] poll error:', error);
+      try {
+        res.write('data: {"type": "error", "message": "gagal baca data"}\n\n');
+      } catch (e) {
+        // Connection already closed
+      }
+    }
+  }, 5000);
+
+  // Tanggapi ketika koneksi ditutup (baik oleh client maupun timeout)
+  res.on('finish', () => {
+    clearInterval(pollInterval);
+  });
+
+  res.on('close', () => {
+    clearInterval(pollInterval);
+    clearTimeout(keepAliveTimeout);
+    clearTimeout(connectionTimeout);
+  });
+});
+
 // POST /api/clear - mengosongkan tabel kandidat
 export default withCORS(async function handler(req: VercelRequest, res: VercelResponse) {
   try {
