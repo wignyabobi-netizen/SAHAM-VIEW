@@ -1,4 +1,4 @@
-﻿{
+{
   "framework": "none",
   "outputDirectory": "dist",
   "rewrites": [
@@ -9,16 +9,5 @@
     { "source": "/api/table", "destination": "/api/table" },
     { "source": "/api/activity", "destination": "/api/activity" },
     { "source": "/api/clear", "destination": "/api/clear" }
-  ],
-  "functions": {
-    "api/monitor.ts": {
-      "runtime": "nodejs20.x"
-    },
-    "api/cors.ts": {
-      "runtime": "nodejs20.x"
-    },
-    "api/**/*.ts": {
-      "runtime": "nodejs20.x"
-    }
-  }
+  ]
 }
