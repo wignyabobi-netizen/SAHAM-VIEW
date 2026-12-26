@@ -1,3 +1,12 @@
 {
-  "outputDirectory": "dist"
+  "outputDirectory": "dist",
+  "rewrites": [
+    { "source": "/api/monitor/stream", "destination": "/api/monitor/stream" },
+    { "source": "/api/monitor", "destination": "/api/monitor" },
+    { "source": "/api/ingest", "destination": "/api/ingest" },
+    { "source": "/api/rows", "destination": "/api/rows" },
+    { "source": "/api/table", "destination": "/api/table" },
+    { "source": "/api/activity", "destination": "/api/activity" },
+    { "source": "/api/clear", "destination": "/api/clear" }
+  ]
 }
