@@ -1,6 +1,5 @@
 ﻿{
-  "framework": "vite",
-  "buildCommand": "vite build",
+  "framework": "none",
   "outputDirectory": "dist",
   "rewrites": [
     { "source": "/api/monitor/stream", "destination": "/api/monitor/stream" },
