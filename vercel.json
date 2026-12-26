@@ -1,4 +1,4 @@
-{
+﻿{
   "framework": "node",
   "outputDirectory": "dist",
   "rewrites": [
@@ -12,13 +12,13 @@
   ],
   "functions": {
     "api/monitor.ts": {
-      "runtime": "node@26"
+      "runtime": "nodejs20.x"
     },
     "api/cors.ts": {
-      "runtime": "node@26"
+      "runtime": "nodejs20.x"
     },
     "api/**/*.ts": {
-      "runtime": "node@26"
+      "runtime": "nodejs20.x"
     }
   }
 }
