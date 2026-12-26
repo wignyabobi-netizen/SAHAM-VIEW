@@ -12,13 +12,13 @@
   ],
   "functions": {
     "api/monitor.ts": {
-      "runtime": "nodejs26.x"
+      "runtime": "node@26"
     },
     "api/cors.ts": {
-      "runtime": "nodejs26.x"
+      "runtime": "node@26"
     },
     "api/**/*.ts": {
-      "runtime": "nodejs26.x"
+      "runtime": "node@26"
     }
   }
 }
