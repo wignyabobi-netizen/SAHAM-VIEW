@@ -1,4 +1,5 @@
 {
+  "framework": "none",
   "outputDirectory": "dist",
   "rewrites": [
     { "source": "/api/monitor/stream", "destination": "/api/monitor/stream" },
@@ -8,5 +9,16 @@
     { "source": "/api/table", "destination": "/api/table" },
     { "source": "/api/activity", "destination": "/api/activity" },
     { "source": "/api/clear", "destination": "/api/clear" }
-  ]
+  ],
+  "functions": {
+    "api/monitor.ts": {
+      "runtime": "nodejs26.x"
+    },
+    "api/cors.ts": {
+      "runtime": "nodejs26.x"
+    },
+    "api/**/*.ts": {
+      "runtime": "nodejs26.x"
+    }
+  }
 }
