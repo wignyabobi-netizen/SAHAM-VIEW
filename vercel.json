@@ -1,5 +1,5 @@
 {
-  "framework": "@vercel/node",
+  "framework": "node",
   "functions": {
     "api/monitor.ts": {
       "runtime": "nodejs20.x"
