@@ -1,5 +1,5 @@
 {
-  "framework": "none",
+  "framework": "node",
   "outputDirectory": "dist",
   "rewrites": [
     { "source": "/api/monitor/stream", "destination": "/api/monitor/stream" },
