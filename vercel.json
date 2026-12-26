@@ -1,16 +1,13 @@
 {
   "outputDirectory": "dist",
   "rewrites": [
-    { "source": "/api/system/status", "destination": "/api/system_status" },
-    { "source": "/api/market/status", "destination": "/api/market_status" },
-    { "source": "/health", "destination": "/api/health" },
-    { "source": "/api/ranking/stream", "destination": "/api/ranking_stream" },
-    { "source": "/api/ranking/:symbol", "destination": "/api/ranking_detail?symbol=:symbol" },
-    { "source": "/api/monitor/stream", "destination": "/api/monitor" },
+    { "source": "/api/monitor/stream", "destination": "/api/monitor/stream" },
     { "source": "/api/monitor", "destination": "/api/monitor" },
-    { "source": "/api/rows", "destination": "/api/monitor" },
-    { "source": "/api/table", "destination": "/api/monitor" },
-    { "source": "/api/activity", "destination": "/api/monitor" },
-    { "source": "/api/clear", "destination": "/api/monitor" }
+    { "source": "/api/ingest", "destination": "/api/ingest" },
+    { "source": "/api/rows", "destination": "/api/rows" },
+    { "source": "/api/table", "destination": "/api/table" },
+    { "source": "/api/activity", "destination": "/api/activity" },
+    { "source": "/api/ingest", "destination": "/api/ingest" },
+    { "source": "/api/clear", "destination": "/api/clear" }
   ]
 }
