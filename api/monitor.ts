@@ -190,14 +190,13 @@ const rowsHandler = withCORS(async function handler(req: VercelRequest, res: Ver
       kekuatan_bukti: 'evidence_strength',
       status: 'status_kandidat',
       keakuratan: 'accuracy',
-      activity: 'activity',
-      prediksi: 'prediksi'
+      activity: 'activity'
     };
 
     const normalizedRows = rows.map((row: any, idx: number) => {
       const normalized: Record<string, any> = {
         id: `row_${Date.now()}_${idx}`,
-        timestamp: new Date().toISOString(),
+        timestamp: new Date().toISOString()
       };
 
       for (const [inputField, internalField] of Object.entries(fieldMap)) {
@@ -240,7 +239,7 @@ const rowsHandler = withCORS(async function handler(req: VercelRequest, res: Ver
 
     // Baca data exististing dan gabungkan
     const existingData = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-    existingData.rows = [...(existingData.rows || []), ...normalizedRows];
+    existingData.rows = [...(existingData.rows || ...), ...normalizedRows];
     existingData.lastUpdated = new Date().toISOString();
     existingData.activity = normalizedRows[0]?.activity || existingData.activity || 'Aktivitas OpenCode';
 
@@ -290,7 +289,7 @@ const tableHandler = withCORS(async function handler(req: VercelRequest, res: Ve
       table_type: body.type || 'ranking',
       data: item,
       source: body.source || 'engine_output'
-    }));
+    });
 
     existingData.rows = [...(existingData.rows || ...), ...tableRows];
     existingData.lastUpdated = new Date().toISOString();
@@ -365,4 +364,14 @@ const clearHandler = withCORS(async function handler(req: VercelRequest, res: Ve
 });
 
 export default monitorHandler;
-export { getMonitorStream, postMonitorStream, rowsHandler, tableHandler, activityHandler, clearHandler };
+
+// Named exports for Vercel route mapping
+export {
+  monitorHandler as getMonitor,
+  getMonitorStream,
+  postMonitorStream,
+  rowsHandler,
+  tableHandler,
+  activityHandler,
+  clearHandler
+};
